@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>GUTROOM</title>
+  <style>
+    html, body { margin: 0; height: 100%; background: #0b0807; color: #d8cfc8; font: 15px/1.5 system-ui, sans-serif; overflow: hidden; }
+    #wrap { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; }
+    canvas { width: 100%; height: 100%; display: block; background: #000; }
+    #gate, #loading { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: #0b0807; z-index: 5; }
+    .card { max-width: 640px; padding: 28px 32px; background: #15100e; border: 1px solid #3a221d; border-radius: 10px; }
+    h1 { margin: 0 0 6px; color: #b3261e; letter-spacing: 6px; font-size: 34px; }
+    h2 { font-size: 15px; margin: 18px 0 6px; color: #e9ddd5; }
+    code { background: #2a1d19; padding: 1px 6px; border-radius: 4px; font-size: 13px; }
+    pre { background: #2a1d19; padding: 10px 12px; border-radius: 6px; overflow-x: auto; font-size: 13px; }
+    button { margin-top: 18px; padding: 10px 22px; font-size: 15px; background: #8f1d16; color: #fff; border: 0; border-radius: 6px; cursor: pointer; }
+    button:hover { background: #b3261e; }
+    #bar { width: 360px; height: 8px; background: #2a1d19; border-radius: 4px; overflow: hidden; margin-top: 14px; }
+    #fill { width: 0; height: 100%; background: #b3261e; transition: width .2s; }
+    #fs { position: fixed; right: 10px; bottom: 10px; z-index: 4; margin: 0; padding: 6px 12px; font-size: 13px; opacity: .6; }
+    .muted { color: #8f817a; font-size: 13px; }
+  </style>
+</head>
+<body>
+  <div id="wrap"><canvas id="unity-canvas" tabindex="-1"></canvas></div>
+  <button id="fs" onclick="document.getElementById('unity-canvas').requestFullscreen()">Fullscreen</button>
+
+  <div id="gate">
+    <div class="card">
+      <h1>GUTROOM</h1>
+      <div class="muted">A physics gore sandbox with local-AI residents. Extremely graphic violence, 18+.</div>
+      <h2>Controls</h2>
+      WASD move &middot; mouse look &middot; 1 hands &middot; 2 knife &middot; 3 pistol &middot; 4 nail gun<br>
+      Hold LMB to grab, hold <b>R</b> or yank to tear limbs off. Nail a limb down, then pull the body.<br>
+      Open the belly or chest with the knife and pull the organs out. <b>T</b> talks to a resident, <b>G</b> spawns one.
+      <h2>Talking residents (optional, runs on your PC)</h2>
+      The residents' minds are a local <a href="https://ollama.com" style="color:#e0897f">Ollama</a> model. Without it they still scream and use canned lines.
+      To let this page reach it, start Ollama with this site allowed (PowerShell):
+      <pre>ollama pull llama3.2:3b
+$env:OLLAMA_ORIGINS="*"; ollama serve</pre>
+      <span class="muted">If your browser asks to allow access to devices on your local network, allow it. Use <code>?ollama=http://host:11434</code> to point elsewhere, <code>?model=name</code> to pick a model.
+      Voices use your browser's speech; Microsoft Edge has the most natural ones.</span><br>
+      <button id="go">I'm 18+, enter</button>
+    </div>
+  </div>
+  <div id="loading" style="display:none">
+    <div class="card" style="text-align:center">
+      <h1>GUTROOM</h1>
+      <div id="msg" class="muted">loading...</div>
+      <div id="bar"><div id="fill"></div></div>
+      <div class="muted" style="margin-top:10px">First load is a big download; the bodies are generated once it starts.</div>
+    </div>
+  </div>
+
+  <script>
+    var canvas = document.getElementById('unity-canvas');
+    function resize() { canvas.width = innerWidth * devicePixelRatio; canvas.height = innerHeight * devicePixelRatio; }
+    if (window.speechSynthesis) speechSynthesis.getVoices();
+    document.getElementById('go').onclick = function () {
+      document.getElementById('gate').style.display = 'none';
+      document.getElementById('loading').style.display = 'flex';
+      var s = document.createElement('script');
+      s.src = "Build/web.loader.js";
+      s.onload = function () {
+        createUnityInstance(canvas, {
+          dataUrl: "Build/web.data.unityweb",
+          frameworkUrl: "Build/web.framework.js.unityweb",
+          codeUrl: "Build/web.wasm.unityweb",
+          streamingAssetsUrl: "StreamingAssets",
+          companyName: "Gutroom",
+          productName: "GUTROOM",
+          productVersion: "1.0",
+          matchWebGLToCanvasSize: true,
+        }, function (p) {
+          document.getElementById('fill').style.width = (100 * p) + '%';
+          document.getElementById('msg').textContent = p < 0.9 ? 'downloading ' + Math.round(100 * p) + '%' : 'starting...';
+        }).then(function () {
+          document.getElementById('loading').style.display = 'none';
+          canvas.focus();
+        }).catch(function (e) { document.getElementById('msg').textContent = 'Failed: ' + e; });
+      };
+      document.body.appendChild(s);
+    };
+  </script>
+</body>
+</html>
