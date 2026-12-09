@@ -97,7 +97,7 @@ namespace Gutroom
             {
                 var L = T.subLayer[i];
                 if (i == Rig.Template.SubSkin) mats[i] = SkinMaterial = Mats.Wound(MhTex(look.skin), null, Color.white, 0.32f);
-                else if (i == Rig.Template.SubInner) mats[i] = Mats.Muscle();
+                else if (i == Rig.Template.SubInner) mats[i] = Mats.MuscleLayer();
                 else if (i == Rig.Template.SubFat) mats[i] = Mats.FatLayer();
                 else if (L.kind == "hair" || L.kind == "eyebrows" || L.kind == "eyelashes") mats[i] = Mats.Cutout(MhTex(L.diffuse), L.kind == "hair" ? persona.hair : Color.white, 0.25f);
                 else if (L.kind == "eyes") mats[i] = Mats.Textured(MhTex(look.eyes), null, Color.white, 0.7f);
@@ -423,8 +423,8 @@ namespace Gutroom
             {
                 Vector3 entry = part.skin.ToSurface(bp, bd);
                 Vector3 exit = part.skin.ToSurface(bp + bd * 0.5f, -bd);
-                part.skin.Cut(entry - bd * 0.01f, entry + bd * 0.015f, 0.008f, true, false);   // small neat entry
-                part.skin.AddWound(exit + bd * 0.01f, exit - bd * 0.02f, 0.02f, 1f);             // big torn exit
+                part.skin.AddWound(entry - bd * 0.01f, entry + bd * 0.015f, 0.006f, 0.2f, 2);    // small neat entry, through everything
+                part.skin.AddWound(exit + bd * 0.01f, exit - bd * 0.02f, 0.02f, 1f, 2);           // big torn exit
                 part.skin.Cut(entry, entry + bd * 0.03f, 0.005f, false, true);
                 Blood.Burst(point, (normal - dir * 0.5f).normalized, 30, 2.5f);
                 Blood.Burst(point + dir * 0.12f, dir, 35, 5f);
@@ -434,9 +434,20 @@ namespace Gutroom
                 Vector3 slash = Vector3.Cross(bd, Vector3.forward).normalized;
                 if (slash.sqrMagnitude < 0.1f) slash = Vector3.right;
                 Vector3 s1 = part.skin.ToSurface(bp - slash * 0.05f, bd), s2 = part.skin.ToSurface(bp + slash * 0.05f, bd);
-                part.skin.AddWound(s1, s2, 0.007f, 0.35f);
+                part.skin.AddWound(s1, s2, 0.007f, 0.35f, 0);   // lands on an earlier cut -> one layer deeper
                 if (part.hp < part.maxHp * 0.6f) part.skin.Cut(s1 + bd * 0.006f, s2 + bd * 0.006f, 0.008f, false, true);
                 Blood.Burst(point, (normal - dir * 0.5f).normalized, 26, 2.5f);
+            }
+            else if (type == DamageType.Blunt && dmg > 3)
+            {
+                // blunt trauma: bruising under the skin; a hard blow splits the skin (laceration), worst over bone
+                Vector3 sp = part.skin.ToSurface(bp, bd);
+                part.skin.AddWound(sp, sp, Mathf.Clamp(0.025f + dmg * 0.0015f, 0.025f, 0.07f), Mathf.Clamp01(dmg / 40f), BotSkin.Bruise);
+                if (dmg > 28)
+                {
+                    Vector3 sl = Vector3.Cross(bd, Random.onUnitSphere).normalized * Mathf.Clamp(dmg * 0.0008f, 0.01f, 0.035f);
+                    part.skin.AddWound(sp - sl, sp + sl, 0.005f, 1f, dmg > 55 ? 1 : 0);
+                }
             }
             if (type != DamageType.Blunt || dmg > 12) Blood.Decal(point, normal, Random.Range(0.06f, 0.11f), part.transform, true);
             Sfx.Play(type == DamageType.Bullet ? Sfx.Splat : type == DamageType.Cut ? Sfx.Slice : Sfx.Thud, point, 0.9f);

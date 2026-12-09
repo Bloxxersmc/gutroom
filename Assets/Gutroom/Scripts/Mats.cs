@@ -98,6 +98,16 @@ namespace Gutroom
             m.SetFloat("_WoundLayer", 1f);
             return m;
         }
+        /// <summary>Muscle shell of one bot (under the fat): holed only by wounds that go through the muscle.</summary>
+        public static Material MuscleLayer()
+        {
+            Tex.Muscle(out var a, out var n);
+            var m = Wound(a, n, Color.white, 0.72f);
+            m.SetFloat("_WoundScale", 0.62f);
+            m.SetFloat("_WoundLayer", 3f);
+            m.SetFloat("_Cull", 0f);
+            return m;
+        }
         static Material fat;
         /// <summary>Fat for strands and loose bits (not wound-clipped).</summary>
         public static Material Fat() { if (!fat) { Tex.Fat(out var a, out var n); fat = Textured(a, n, Color.white, 0.62f, 1f, 0, 1f); fat.SetFloat("_Cull", 0); } return fat; }

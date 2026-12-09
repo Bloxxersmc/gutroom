@@ -104,32 +104,67 @@ namespace Gutroom
         }
 
         /// <summary>Open (or widen) a torn hole in the skin and clothes. rag 0 = clean cut, 1 = shredded.</summary>
-        public void AddWound(Vector3 a, Vector3 b, float r, float rag)
+        public const int Bruise = 9;
+
+        /// <summary>
+        /// Add a wound. depth: 0 through the skin, 1 through the fat, 2 through the muscle, Bruise = bruise.
+        /// A cut landing on an existing cut deepens it one layer (repeated blows go skin, fat, muscle); a blow on a
+        /// bruise darkens and spreads it.
+        /// </summary>
+        public void AddWound(Vector3 a, Vector3 b, float r, float rag, int depth = 0)
         {
             var W = wounds;
-            // grow an existing wound at the same place instead of stacking
+            bool bruise = depth == Bruise;
+            Vector3 mid = (a + b) * 0.5f;
             for (int i = 0; i < W.count; i++)
-                if (((Vector3)W.a[i] - a).sqrMagnitude < 1e-6f && ((Vector3)W.b[i] - b).sqrMagnitude < 1e-6f)
-                { W.a[i].w = Mathf.Max(W.a[i].w, r); W.b[i].w = rag; W.Upload(); return; }
+            {
+                int d0 = Mathf.FloorToInt(W.b[i].w / 10f);
+                if ((d0 == Bruise) != bruise) continue;
+                Vector3 m0 = ((Vector3)W.a[i] + (Vector3)W.b[i]) * 0.5f;
+                float reach = Mathf.Max(W.a[i].w, r) + (bruise ? 0f : 0.012f);
+                if ((m0 - mid).sqrMagnitude > reach * reach) continue;
+                if (bruise)
+                {
+                    float rg = W.b[i].w - d0 * 10f;
+                    W.a[i].w = Mathf.Min(0.09f, Mathf.Max(W.a[i].w, r) * 1.12f);
+                    W.b[i].w = Bruise * 10f + Mathf.Min(1f, rg + rag * 0.5f);
+                }
+                else
+                {
+                    int nd = Mathf.Min(2, Mathf.Max(d0, depth) + (depth <= d0 ? 1 : 0));
+                    // keep the longer segment, widen a little: the wound is chopped open further
+                    float l0 = ((Vector3)W.b[i] - (Vector3)W.a[i]).sqrMagnitude, l1 = (b - a).sqrMagnitude;
+                    if (l1 > l0) { W.a[i] = new Vector4(a.x, a.y, a.z, W.a[i].w); W.b[i] = new Vector4(b.x, b.y, b.z, W.b[i].w); }
+                    W.a[i].w = Mathf.Max(W.a[i].w, r) * 1.1f;
+                    W.b[i].w = nd * 10f + Mathf.Max(rag, W.b[i].w - d0 * 10f);
+                }
+                W.Upload();
+                return;
+            }
             if (W.count >= WoundSet.Max)
             {
-                // out of slots: merge the two smallest-indexed (oldest) small wounds by cutting the oldest into the mesh
-                CutTris(W.a[0], W.b[0], W.a[0].w, true, false);
+                // out of slots: the oldest cut is baked into the mesh (bruises just fade)
+                int d0 = Mathf.FloorToInt(W.b[0].w / 10f);
+                if (d0 != Bruise) CutTris(W.a[0], W.b[0], W.a[0].w, true, d0 >= 1);
                 for (int i = 1; i < W.count; i++) { W.a[i - 1] = W.a[i]; W.b[i - 1] = W.b[i]; }
                 W.count--;
             }
             W.a[W.count] = new Vector4(a.x, a.y, a.z, r);
-            W.b[W.count] = new Vector4(b.x, b.y, b.z, rag);
+            W.b[W.count] = new Vector4(b.x, b.y, b.z, rag + depth * 10f);
             W.count++;
             W.Upload();
         }
 
         /// <summary>Change a wound's radius in place (used while a joint is being pulled apart).</summary>
-        public int SetWound(int slot, Vector3 a, Vector3 b, float r, float rag)
+        public int SetWound(int slot, Vector3 a, Vector3 b, float r, float rag, int depth = 0)
         {
             var W = wounds;
-            if (slot < 0 || slot >= W.count) { AddWound(a, b, r, rag); return W.count - 1; }
-            W.a[slot] = new Vector4(a.x, a.y, a.z, r); W.b[slot] = new Vector4(b.x, b.y, b.z, rag);
+            if (slot < 0 || slot >= W.count)
+            {
+                if (W.count >= WoundSet.Max) { AddWound(a, b, r, rag, depth); return W.count - 1; }
+                slot = W.count++;   // its own slot (no merging: it is resized every frame)
+            }
+            W.a[slot] = new Vector4(a.x, a.y, a.z, r); W.b[slot] = new Vector4(b.x, b.y, b.z, rag + depth * 10f);
             W.Upload();
             return slot;
         }

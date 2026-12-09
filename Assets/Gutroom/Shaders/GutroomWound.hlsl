@@ -18,7 +18,7 @@ float4 _WoundA[GUTROOM_MAX_WOUNDS];   // xyz: segment start (bind space), w: rad
 float4 _WoundB[GUTROOM_MAX_WOUNDS];   // xyz: segment end, w: raggedness 0..1
 float _WoundCount;
 float _WoundScale;                    // hole radius multiplier for this layer
-float _WoundLayer;                    // 0 skin, 1 subcutaneous fat, 2 cloth
+float _WoundLayer;                    // 0 skin, 1 subcutaneous fat, 2 cloth, 3 muscle
 
 float GW_Hash(float3 p)
 {
@@ -37,20 +37,42 @@ float GW_Noise(float3 x)
                      lerp(GW_Hash(i + float3(0, 1, 1)), GW_Hash(i + float3(1, 1, 1)), f.x), f.y), f.z);
 }
 
-// Signed distance to the nearest wound edge, in units of that wound's radius (< 0 inside the hole) and in metres.
-void GW_Distance(float3 p, out float dn, out float dm)
+// Each wound: _WoundB.w = rag + 10 * depth. depth 0 = through the skin, 1 = through the fat, 2 = through the
+// muscle, 9 = a bruise (no hole; blood under the skin). A layer is holed by wounds that reach through it:
+// skin/cloth by every cut, fat by depth >= 1, muscle by depth >= 2.
+float GW_MinDepth()
 {
-    dn = 1e5; dm = 1e5;
+    return _WoundLayer > 2.5 ? 2.0 : (_WoundLayer > 0.5 && _WoundLayer < 1.5) ? 1.0 : 0.0;
+}
+
+// Signed distance to the nearest wound edge, in units of that wound's radius (< 0 inside the hole) and in metres;
+// bruise = how bruised this point is (0..1).
+void GW_Distance(float3 p, out float dn, out float dm, out float bruise)
+{
+    dn = 1e5; dm = 1e5; bruise = 0;
     int n = (int)_WoundCount;
     float sc = _WoundScale > 0.01 ? _WoundScale : 1.0;
+    float need = GW_MinDepth();
     [loop] for (int i = 0; i < GUTROOM_MAX_WOUNDS; i++)
     {
         if (i >= n) break;
         float3 a = _WoundA[i].xyz, b = _WoundB[i].xyz;
-        float r = max(_WoundA[i].w * sc, 1e-4), rag = _WoundB[i].w;
+        float depth = floor(_WoundB[i].w / 10.0);
+        float rag = _WoundB[i].w - depth * 10.0;
         float3 ab = b - a;
         float t = saturate(dot(p - a, ab) / max(dot(ab, ab), 1e-8));
-        float d = length(p - (a + ab * t)) - r;
+        float dist = length(p - (a + ab * t));
+        if (depth > 8.5)
+        {
+            // bruise: blood pooled under the skin, blotchy, densest in the middle
+            float rb = _WoundA[i].w;
+            float blot = GW_Noise(p * (6.0 / rb) + i * 5.7);
+            bruise = max(bruise, saturate((1.0 - dist / rb) * 1.6 * (0.55 + 0.6 * blot)) * saturate(rag + 0.3));
+            continue;
+        }
+        if (depth < need - 0.5) continue;
+        float r = max(_WoundA[i].w * sc, 1e-4);
+        float d = dist - r;
         // flaps along Langer's lines (stretched horizontally), fine collagen fraying on top
         float3 q = p * (2.5 / r) * float3(0.55, 1.6, 0.55);
         float n1 = GW_Noise(q + i * 7.1) - 0.5;
@@ -64,36 +86,43 @@ void GW_Distance(float3 p, out float dn, out float dm)
 void GutroomWoundClip(float3 bindPos)
 {
     if (_WoundCount < 0.5) return;
-    float dn, dm;
-    GW_Distance(bindPos, dn, dm);
+    float dn, dm, br;
+    GW_Distance(bindPos, dn, dm, br);
     clip(dn);
 }
 
 void GutroomWound(float3 bindPos, inout half3 albedo, inout half smoothness)
 {
     if (_WoundCount < 0.5) return;
-    float dn, dm;
-    GW_Distance(bindPos, dn, dm);
+    float dn, dm, br;
+    GW_Distance(bindPos, dn, dm, br);
     clip(dn);
     float blot = GW_Noise(bindPos * 90.0) - 0.5;
-    if (_WoundLayer < 0.5 || _WoundLayer > 1.5)
+    if (_WoundLayer < 0.5 || (_WoundLayer > 1.5 && _WoundLayer < 2.5))
     {
-        // cut dermis: a thin pale, slightly translucent band right at the edge
+        // bruise (skin only): red-purple centre, bluish ring
+        if (_WoundLayer < 0.5 && br > 0.0)
+        {
+            half3 core = half3(0.38, 0.10, 0.16), ring = half3(0.30, 0.20, 0.35);
+            half3 tint = lerp(ring, core, saturate(br * 1.4 - 0.3));
+            albedo = lerp(albedo, albedo * tint * 2.2, saturate(br));
+        }
+        // cut dermis: a thin pale band right at the edge
         float dermis = 1.0 - smoothstep(0.0008, 0.0022, dm);
-        // blood wicks into skin / fabric around the wound, more below it (gravity in bind pose is -y)
+        // blood wicks into skin / fabric around the wound
         float soak = 1.0 - smoothstep(0.003, 0.04, dm + blot * 0.018);
         half3 blood = half3(0.30, 0.012, 0.008);
         albedo = lerp(albedo, albedo * blood * 2.0, saturate(soak * 0.85));
-        if (_WoundLayer < 0.5) albedo = lerp(albedo, half3(0.78, 0.50, 0.45), dermis * 0.85);   // skin only: cut dermis
-        else albedo *= 1.0 - dermis * 0.5;                                                        // cloth: dark wet frayed edge
+        if (_WoundLayer < 0.5) albedo = lerp(albedo, half3(0.78, 0.50, 0.45), dermis * 0.85);
+        else albedo *= 1.0 - dermis * 0.5;
         smoothness = lerp(smoothness, 0.82, saturate(soak * 0.8));
     }
     else
     {
-        // fat: bloodier right at its torn edge, wet everywhere it is exposed
+        // fat / muscle: bloodier at the torn edge, wet everywhere exposed
         float edge = 1.0 - smoothstep(0.0, 0.006, dm + blot * 0.004);
-        albedo = lerp(albedo, albedo * half3(0.75, 0.22, 0.15), edge * 0.8);
-        smoothness = max(smoothness, 0.7);
+        albedo = lerp(albedo, albedo * half3(0.55, 0.10, 0.08), edge * 0.8);
+        smoothness = max(smoothness, 0.72);
     }
 }
 #endif

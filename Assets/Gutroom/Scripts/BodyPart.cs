@@ -135,7 +135,7 @@ namespace Gutroom
             Vector3 c = bot.rig.Pivot(id);
             Vector3 axis = bot.rig.Pivot(id) - (parentPart ? bot.rig.Pivot(parentPart.id) : c);
             axis = axis.sqrMagnitude > 1e-6f ? axis.normalized * (0.004f + tearGap * 0.5f) : Vector3.zero;
-            tearSlot = skin.SetWound(tearSlot, c - axis, c + axis, rr, 0.8f);
+            tearSlot = skin.SetWound(tearSlot, c - axis, c + axis, rr, 0.8f, layers[3].failed ? 2 : 1);
         }
 
         /// <summary>Let go: elastic tissue pulls the joint back together, but only as far as the torn layers allow.</summary>

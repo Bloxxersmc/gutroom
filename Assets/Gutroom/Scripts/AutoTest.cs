@@ -104,7 +104,16 @@ namespace Gutroom
                     Vector3 inC = ch.ToBindDir(-f), sd = ch.ToBindDir(rt + Vector3.up * 0.5f).normalized;
                     Vector3 sp = ch.ToBind(ch.transform.position + rt * 0.05f);
                     Vector3 s1 = ch.skin.ToSurface(sp - sd * 0.06f, inC), s2 = ch.skin.ToSurface(sp + sd * 0.06f, inC);
-                    ch.skin.AddWound(s1, s2, 0.007f, 0.35f);
+                    ch.skin.AddWound(s1, s2, 0.007f, 0.35f);                       // one slash: skin open, fat showing
+                    Vector3 lo = -ch.ToBindDir(Vector3.up) * 0.05f;
+                    Vector3 s3 = ch.skin.ToSurface(sp - sd * 0.05f + lo, inC), s4 = ch.skin.ToSurface(sp + sd * 0.05f + lo, inC);
+                    ch.skin.AddWound(s3, s4, 0.007f, 0.35f); ch.skin.AddWound(s3, s4, 0.007f, 0.35f);   // two: through the fat
+                    var hd = bot.parts[PartId.Head];
+                    Vector3 cheek = hd.skin.ToSurface(hd.ToBind(hd.transform.position + Vector3.up * 0.08f + f * 0.02f + rt * 0.045f), hd.ToBindDir(-f));
+                    hd.skin.AddWound(cheek, cheek, 0.03f, 0.8f, BotSkin.Bruise);
+                    Vector3 brow = hd.skin.ToSurface(hd.ToBind(hd.transform.position + Vector3.up * 0.15f - rt * 0.03f), hd.ToBindDir(-f));
+                    hd.skin.AddWound(brow - hd.ToBindDir(rt) * 0.015f, brow + hd.ToBindDir(rt) * 0.015f, 0.004f, 1f, 0);   // split brow
+                    hd.skin.AddWound(brow, brow, 0.03f, 0.6f, BotSkin.Bruise);
                     Vector3 inA = ab.ToBindDir(-f);
                     Vector3 hp2 = ab.skin.ToSurface(ab.ToBind(ab.transform.position - rt * 0.04f), inA);
                     ab.skin.Cut(hp2 - inA * 0.01f, hp2 + inA * 0.015f, 0.008f, true, false);
@@ -114,6 +123,10 @@ namespace Gutroom
                     pl.SetView(ch.transform.position + f * 0.5f - Vector3.up * 1.55f, ch.transform.position - Vector3.up * 0.05f);
                     yield return new WaitForSeconds(0.05f);
                     yield return Shot("02c_wounds");
+                    Vector3 hp = hd.transform.position + Vector3.up * 0.1f;
+                    pl.SetView(hp + f * 0.35f - Vector3.up * 1.55f, hp);
+                    yield return new WaitForSeconds(0.05f);
+                    yield return Shot("02c2_face_bruise");
                     // same view with the clothes hidden and each tissue layer tinted, to check the layering
                     var sk = ch.skin; var keep = sk.smr.sharedMaterials; var dbg = (Material[])keep.Clone();
                     var clear = new Texture2D(1, 1); clear.SetPixel(0, 0, new Color(0, 0, 0, 0)); clear.Apply();
