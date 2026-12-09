@@ -1,0 +1,13 @@
+# Unity
+/Library/
+/Temp/
+/Logs/
+/UserSettings/
+/Builds/
+/obj/
+*.csproj
+*.slnx
+*.sln
+*.log
+# raw downloaded asset packs (re-download with Tools/mh_export.py instructions)
+/_download/
