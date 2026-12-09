@@ -51,12 +51,94 @@ namespace Gutroom
             yield return WaitLine(bot, 25f);
             yield return Shot("04_reply");
 
+            // dump generated textures for inspection
+            {
+                Tex.Section(out var sa, out _); System.IO.File.WriteAllBytes(System.IO.Path.Combine(dir, "tex_section.png"), sa.EncodeToPNG());
+                foreach (var k in new[] { "lung", "heart", "gut", "bone", "liver" }) { Tex.Organ(k, out var oa, out _); System.IO.File.WriteAllBytes(System.IO.Path.Combine(dir, "tex_" + k + ".png"), oa.EncodeToPNG()); }
+                Tex.Fat(out var fa, out _); System.IO.File.WriteAllBytes(System.IO.Path.Combine(dir, "tex_fat.png"), fa.EncodeToPNG());
+                Tex.Muscle(out var ma, out _); System.IO.File.WriteAllBytes(System.IO.Path.Combine(dir, "tex_muscle.png"), ma.EncodeToPNG());
+            }
+            // material line-up: stump sections and organs on a lit stand in front of the camera
+            {
+                var cam = Camera.main.transform;
+                var root = new GameObject("lineup").transform;
+                root.position = cam.position + cam.forward * 0.42f; root.rotation = Quaternion.LookRotation(-cam.forward);
+                var lamp = new GameObject("lineup light").AddComponent<Light>();
+                lamp.type = LightType.Point; lamp.range = 2f; lamp.intensity = 0.35f; lamp.color = new Color(1f, 0.96f, 0.9f);
+                lamp.transform.position = cam.position + cam.up * 0.3f + cam.right * 0.2f;
+                var a1 = new GameObject("s1").transform; a1.SetParent(root, false); a1.localPosition = new Vector3(-0.2f, 0.12f, 0);
+                Gore.Stump(a1, a1.position, 0.055f, (cam.position - a1.position).normalized + cam.up * 0.3f, true, true, true);
+                var a2 = new GameObject("s2").transform; a2.SetParent(root, false); a2.localPosition = new Vector3(0.0f, 0.12f, 0);
+                Gore.Stump(a2, a2.position, 0.055f, (cam.position - a2.position).normalized + cam.right * 0.4f, true, false, true);
+                var a3 = new GameObject("s3").transform; a3.SetParent(root, false); a3.localPosition = new Vector3(0.2f, 0.12f, 0);
+                Gore.Stump(a3, a3.position, 0.055f, (cam.position - a3.position).normalized, false, false, true);
+                string[] want = { "heart", "left lung", "liver", "stomach", "small intestine", "left kidney", "brain", "humerus" };
+                int k = 0;
+                foreach (var w in want)
+                {
+                    Rig.Piece pc = null;
+                    foreach (var q in bot.rig.Pieces) if (q.name == w || q.name.EndsWith(w)) { pc = q; break; }
+                    if (pc == null) continue;
+                    var go = new GameObject("o_" + w); go.transform.SetParent(root, false);
+                    go.AddComponent<MeshFilter>().sharedMesh = pc.mesh; go.AddComponent<MeshRenderer>().sharedMaterial = pc.mat;
+                    float sz = pc.mesh.bounds.size.magnitude;
+                    go.transform.localScale = Vector3.one * Mathf.Min(1f, 0.11f / sz);
+                    go.transform.localPosition = new Vector3(-0.3f + k * 0.085f, -0.08f, 0) - go.transform.localRotation * pc.mesh.bounds.center * go.transform.localScale.x;
+                    k++;
+                }
+                yield return new WaitForSeconds(0.1f);
+                yield return Shot("02h_lineup");
+                Destroy(root.gameObject); Destroy(lamp.gameObject);
+            }
+
             // x-ray: hide one bot's skin to check organ + skeleton placement
             foreach (var sk in bot.skins) sk.smr.enabled = false;
             pl.SetView(bot.room.Clamp(bp + bot.transform.forward * 1.3f, 0.4f), bp + Vector3.up * 1.2f);
             yield return new WaitForSeconds(0.3f);
             yield return Shot("05a_xray");
             foreach (var sk in bot.skins) sk.smr.enabled = true;
+                {
+                    var ch = bot.parts[PartId.Chest]; var ab = bot.parts[PartId.Abdomen]; var ua = bot.parts[PartId.UpperArmR];
+                    Vector3 f = bot.transform.forward, rt = bot.transform.right;
+                    // wounds straight into the skin (no knock-down) so the camera can get a clean close-up
+                    Vector3 inC = ch.ToBindDir(-f), sd = ch.ToBindDir(rt + Vector3.up * 0.5f).normalized;
+                    Vector3 sp = ch.ToBind(ch.transform.position + rt * 0.05f);
+                    Vector3 s1 = ch.skin.ToSurface(sp - sd * 0.06f, inC), s2 = ch.skin.ToSurface(sp + sd * 0.06f, inC);
+                    ch.skin.AddWound(s1, s2, 0.007f, 0.35f);
+                    Vector3 inA = ab.ToBindDir(-f);
+                    Vector3 hp2 = ab.skin.ToSurface(ab.ToBind(ab.transform.position - rt * 0.04f), inA);
+                    ab.skin.Cut(hp2 - inA * 0.01f, hp2 + inA * 0.015f, 0.008f, true, false);
+                    ab.skin.Cut(hp2, hp2 + inA * 0.03f, 0.005f, false, true);
+                    bot.parts[PartId.UpperArmL].TearOpen(0.75f);
+                    yield return new WaitForSeconds(0.1f);
+                    pl.SetView(ch.transform.position + f * 0.5f - Vector3.up * 1.55f, ch.transform.position - Vector3.up * 0.05f);
+                    yield return new WaitForSeconds(0.05f);
+                    yield return Shot("02c_wounds");
+                    // same view with the clothes hidden and each tissue layer tinted, to check the layering
+                    var sk = ch.skin; var keep = sk.smr.sharedMaterials; var dbg = (Material[])keep.Clone();
+                    var clear = new Texture2D(1, 1); clear.SetPixel(0, 0, new Color(0, 0, 0, 0)); clear.Apply();
+                    for (int i = 3; i < dbg.Length; i++) { var L = sk.T.subLayer[i]; if (L != null && L.kind != "hair" && L.kind != "eyes" && L.kind != "eyebrows" && L.kind != "eyelashes" && L.kind != "teeth" && L.kind != "tongue") dbg[i] = Mats.Cutout(clear, Color.white, 0); }
+                    sk.smr.sharedMaterials = dbg;
+                    yield return new WaitForSeconds(0.05f);
+                    yield return Shot("02d_wounds_noclothes");
+                    var dbg2 = (Material[])dbg.Clone(); dbg2[Rig.Template.SubFat] = Mats.Fat(); dbg2[0] = Mats.Cutout(clear, Color.white, 0);
+                    sk.smr.sharedMaterials = dbg2;
+                    yield return new WaitForSeconds(0.05f);
+                    yield return Shot("02d2_plainfat");
+                    sk.smr.sharedMaterials = dbg;
+                    var sh = bot.parts[PartId.UpperArmL].transform.position;
+                    pl.SetView(sh + f * 0.16f + rt * 0.04f - Vector3.up * 1.55f, sh);
+                    yield return new WaitForSeconds(0.05f);
+                    yield return Shot("02e_shoulder_close_noclothes");
+                    sk.smr.sharedMaterials = keep;
+                    yield return new WaitForSeconds(0.05f);
+                    yield return Shot("02f_shoulder_close");
+                    Vector3 cc = (ch.transform.TransformPoint(s1 - bot.rig.Pivot(PartId.Chest)) + ch.transform.TransformPoint(s2 - bot.rig.Pivot(PartId.Chest))) * 0.5f;
+                    pl.SetView(cc + f * 0.14f - Vector3.up * 1.55f, cc);
+                    yield return new WaitForSeconds(0.05f);
+                    yield return Shot("02g_chest_close");
+                    sk.smr.sharedMaterials = keep;
+                }
 
             // knife the belly open
             var abd = bot.parts[PartId.Abdomen];
@@ -120,6 +202,15 @@ namespace Gutroom
             yield return new WaitForSeconds(0.6f);
             yield return Shot("06_arm_ripped");
             pl.Release();
+            foreach (var st in Object.FindObjectsByType<Transform>(FindObjectsSortMode.None))
+            {
+                if (!st || st.name != "stump") continue;
+                var fw = st.forward;
+                pl.SetView(st.position + fw * 0.17f + Vector3.up * 0.04f - Vector3.up * 1.55f, st.position);
+                yield return new WaitForSeconds(0.05f);
+                yield return Shot(st.GetComponentInChildren<MeshFilter>() && st.Find("bone end") ? "06b_stump_bone" : "06c_stump");
+                if (st.Find("bone end")) break;
+            }
             LookAt(pl, bot);
             yield return Shot("07_reaction");
 

@@ -96,12 +96,13 @@ namespace Gutroom
             for (int i = 0; i < T.subCount; i++)
             {
                 var L = T.subLayer[i];
-                if (i == Rig.Template.SubSkin) mats[i] = SkinMaterial = Mats.Textured(MhTex(look.skin), null, Color.white, 0.32f);
-                else if (i == Rig.Template.SubInner) mats[i] = Mats.Flesh();
+                if (i == Rig.Template.SubSkin) mats[i] = SkinMaterial = Mats.Wound(MhTex(look.skin), null, Color.white, 0.32f);
+                else if (i == Rig.Template.SubInner) mats[i] = Mats.Muscle();
+                else if (i == Rig.Template.SubFat) mats[i] = Mats.FatLayer();
                 else if (L.kind == "hair" || L.kind == "eyebrows" || L.kind == "eyelashes") mats[i] = Mats.Cutout(MhTex(L.diffuse), L.kind == "hair" ? persona.hair : Color.white, 0.25f);
                 else if (L.kind == "eyes") mats[i] = Mats.Textured(MhTex(look.eyes), null, Color.white, 0.7f);
                 else if (L.kind == "teeth" || L.kind == "tongue") mats[i] = Mats.Textured(MhTex(L.diffuse), null, Color.white, 0.45f);
-                else mats[i] = Mats.Textured(MhTex(L.diffuse), MhTex(L.normal), Color.white, 0.18f);
+                else { mats[i] = Mats.Wound(MhTex(L.diffuse), MhTex(L.normal), Color.white, 0.18f); mats[i].SetFloat("_WoundLayer", 2f); }   // cloth
             }
             var skin = BotSkin.Create(this, T, bones, mats);
             skins.Add(skin);
@@ -121,7 +122,7 @@ namespace Gutroom
                 var o = go.AddComponent<Organ>();
                 o.bot = this; o.host = host; o.label = pc.name; o.mass = pc.mass; o.organ = pc.organ; o.vital = pc.vital;
                 host.organs.Add(o);
-                if (pc.name == "intestines") gutMass = o;
+                if (pc.name == "intestines" || pc.name == "small intestine") gutMass = o;
             }
 
             GetComponentsInChildren(cols);
@@ -420,8 +421,11 @@ namespace Gutroom
             // wounds in the skin
             if (type == DamageType.Bullet)
             {
-                part.skin.Cut(bp, bp, 0.013f, true, false);
-                part.skin.Cut(bp + bd * part.radius * 2f, bp + bd * part.radius * 2f, 0.022f, true, false);
+                Vector3 entry = part.skin.ToSurface(bp, bd);
+                Vector3 exit = part.skin.ToSurface(bp + bd * 0.5f, -bd);
+                part.skin.Cut(entry - bd * 0.01f, entry + bd * 0.015f, 0.008f, true, false);   // small neat entry
+                part.skin.AddWound(exit + bd * 0.01f, exit - bd * 0.02f, 0.02f, 1f);             // big torn exit
+                part.skin.Cut(entry, entry + bd * 0.03f, 0.005f, false, true);
                 Blood.Burst(point, (normal - dir * 0.5f).normalized, 30, 2.5f);
                 Blood.Burst(point + dir * 0.12f, dir, 35, 5f);
             }
@@ -429,8 +433,9 @@ namespace Gutroom
             {
                 Vector3 slash = Vector3.Cross(bd, Vector3.forward).normalized;
                 if (slash.sqrMagnitude < 0.1f) slash = Vector3.right;
-                part.skin.Cut(bp - slash * 0.05f, bp + slash * 0.05f, 0.009f, true, false);
-                if (part.hp < part.maxHp * 0.6f) part.skin.Cut(bp - slash * 0.035f, bp + slash * 0.035f, 0.007f, false, true);
+                Vector3 s1 = part.skin.ToSurface(bp - slash * 0.05f, bd), s2 = part.skin.ToSurface(bp + slash * 0.05f, bd);
+                part.skin.AddWound(s1, s2, 0.007f, 0.35f);
+                if (part.hp < part.maxHp * 0.6f) part.skin.Cut(s1 + bd * 0.006f, s2 + bd * 0.006f, 0.008f, false, true);
                 Blood.Burst(point, (normal - dir * 0.5f).normalized, 26, 2.5f);
             }
             if (type != DamageType.Blunt || dmg > 12) Blood.Decal(point, normal, Random.Range(0.06f, 0.11f), part.transform, true);
@@ -508,8 +513,8 @@ namespace Gutroom
             Vector3 axis = (b - a).normalized;
             Vector3 outDir = Vector3.Cross(axis, Random.value < 0.5f ? Vector3.forward : Vector3.right).normalized;
             if (Random.value < 0.5f) outDir = -outDir;
-            Vector3 exit = mid + outDir * part.radius;
-            part.skin.Cut(exit, exit, 0.024f, true, false);
+            Vector3 exit = part.skin.ToSurface(mid + outDir * 0.3f, -outDir);
+            part.skin.AddWound(exit, exit - outDir * 0.02f, 0.022f, 1f);
             part.skin.Cut(exit, exit, 0.012f, false, true);
             var shard = Util.Prim(PrimitiveType.Cylinder, part.transform, mid - rig.Pivot(part.id) + outDir * part.radius * 0.6f, new Vector3(0.016f, part.radius * 0.9f, 0.016f), Mats.Bone(), false);
             shard.transform.localRotation = Quaternion.FromToRotation(Vector3.up, (outDir + axis * 0.6f).normalized);
@@ -550,8 +555,13 @@ namespace Gutroom
             Vector3 outP = (jp - parent.rb.worldCenterOfMass).normalized;
             Vector3 outC = (jp - part.rb.worldCenterOfMass).normalized;
             float capR = part.IsTorso ? 0.12f : part.radius;
-            Gore.Stump(parent.transform, jp, capR, outP);
-            Gore.Stump(part.transform, jp, capR, outC);
+            // which end keeps the bone: a snapped shaft splinters out of either end; a pulled joint leaves the
+            // bone's head on the torn-off piece and an empty socket on the body
+            bool snapped = part.broken && part.tearGap <= 0 && type != DamageType.Rip;
+            bool childKeeps = !snapped || Random.value < 0.5f;
+            bool bony = true;
+            Gore.Stump(parent.transform, jp, capR, outP, !childKeeps, snapped, bony);
+            Gore.Stump(part.transform, jp, capR, outC, childKeeps, snapped, bony);
             Blood.Burst(jp, outP + Vector3.up * 0.3f, 70, 4f);
             Blood.Burst(jp, outC, 30, 3f);
             Blood.Spurt(parent.transform, jp, outP, alive ? this : null, alive ? 30f : 4f);
@@ -625,7 +635,7 @@ namespace Gutroom
             Sfx.Play(Sfx.Crunch(), front, 1f);
             Sfx.Play(Sfx.Crunch(), front, 0.8f);
             foreach (var o in chest.organs)
-                if (o && (o.label.Contains("ribs") || o.organ)) o.Loosen(chest.transform.forward * 0.4f);
+                if (o && (o.label.Contains("rib") || o.organ)) o.Loosen(chest.transform.forward * 0.4f);
             Blood.Burst(front, chest.transform.forward, 70, 3f);
             bleed += 3f;
             if (alive) brain.OnHurt("the player cracked your ribcage open, you can see your own heart beating", BotBrain.Severity.Extreme);

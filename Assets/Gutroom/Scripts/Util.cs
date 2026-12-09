@@ -15,7 +15,7 @@ namespace Gutroom
         public static GameObject Prim(PrimitiveType t, Transform parent, Vector3 localPos, Vector3 localScale, Material m, bool keepCollider)
         {
             var go = GameObject.CreatePrimitive(t);
-            if (!keepCollider) Object.DestroyImmediate(go.GetComponent<Collider>());
+            if (!keepCollider) { var col = go.GetComponent<Collider>(); col.enabled = false; Object.Destroy(col); }
             go.transform.SetParent(parent, false);
             go.transform.localPosition = localPos;
             go.transform.localScale = localScale;

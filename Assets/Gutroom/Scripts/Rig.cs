@@ -49,8 +49,8 @@ namespace Gutroom
             public byte[] triSub, triBone;
             public Vector3[] triCent;
             public Matrix4x4[] bindposes;
-            public int subCount;
-            public const int SubSkin = 0, SubInner = 1;
+            public int subCount, bodyVerts;
+            public const int SubSkin = 0, SubInner = 1, SubFat = 2;   // skin, muscle layer, subcutaneous fat layer
             public readonly List<Layer> subLayer = new List<Layer>();
         }
 
@@ -95,7 +95,15 @@ namespace Gutroom
             r.Setup();
             var baked = forBake ? null : Resources.Load<TextAsset>("GutroomMH/" + gender + "_pieces");
             if (baked) r.ReadPieces(baked.bytes);
-            else { r.BuildOrgans(); r.BuildSkeleton(); }
+            else
+            {
+                byte[] bp = null;
+#if UNITY_EDITOR
+                if (File.Exists("Tools/data/bp3d.bytes")) bp = File.ReadAllBytes("Tools/data/bp3d.bytes");
+#endif
+                if (bp != null) r.BuildFromBp3d(bp);
+                else { r.BuildOrgans(); r.BuildSkeleton(); }
+            }
             Debug.Log($"[Gutroom] {gender} rig ready in {Time.realtimeSinceStartup - t0:F2}s: {r.body.v.Length} body verts, {r.layers.Count} layers, {r.Pieces.Count} organs/bones");
             return r;
         }
@@ -346,26 +354,33 @@ namespace Gutroom
                 byte mySub = (byte)(isBody ? Template.SubSkin : sIdx);
                 if (isBody)
                 {
+                    T.bodyVerts = L.v.Length;
                     T.subLayer.Add(L);          // 0: skin
-                    T.subLayer.Add(null);       // 1: inner flesh
-                    sIdx = 2;
+                    T.subLayer.Add(null);       // 1: muscle (under the fat)
+                    T.subLayer.Add(null);       // 2: subcutaneous fat
+                    sIdx = 3;
                     for (int i = 0; i < L.tris.Length; i += 3)
                     {
                         int a = L.tris[i], b = L.tris[i + 1], c = L.tris[i + 2];
                         if (hidden.Contains(a) || hidden.Contains(b) || hidden.Contains(c)) continue;
                         tris.Add(baseV + a); tris.Add(baseV + b); tris.Add(baseV + c); sub.Add(Template.SubSkin);
                     }
-                    // inner flesh shell: offset inward, flipped
-                    int innerV = V.Count;
-                    for (int i = 0; i < L.v.Length; i++) { V.Add(L.v[i] - ln[i] * 0.004f); N.Add(-ln[i]); UV.Add(L.uv[i] * 6f); W.Add(W[baseV + i]); }
-                    for (int i = 0; i < L.tris.Length; i += 3)
+                    // tissue shells under the skin: fat at 3 mm, muscle at 9 mm (skin + subcutaneous fat thickness)
+                    void Shell(float depth, float uvScale, byte s2)
                     {
-                        // no flesh shell around the eyes and lips: it would peek through the lid / mouth gaps
-                        Vector3 tc = (L.v[L.tris[i]] + L.v[L.tris[i + 1]] + L.v[L.tris[i + 2]]) / 3f;
-                        if ((tc - eyeL).sqrMagnitude < 0.035f * 0.035f || (tc - eyeR).sqrMagnitude < 0.035f * 0.035f) continue;
-                        if (tc.y > eyeL.y - 0.11f && tc.y < eyeL.y - 0.05f && tc.z > neck.z + 0.05f && Mathf.Abs(tc.x) < 0.035f) continue;
-                        tris.Add(innerV + L.tris[i]); tris.Add(innerV + L.tris[i + 2]); tris.Add(innerV + L.tris[i + 1]); sub.Add(Template.SubInner);
+                        int sv = V.Count;
+                        for (int i = 0; i < L.v.Length; i++) { V.Add(L.v[i] - ln[i] * depth); N.Add(ln[i]); UV.Add(L.uv[i] * uvScale); W.Add(W[baseV + i]); }
+                        for (int i = 0; i < L.tris.Length; i += 3)
+                        {
+                            // none around the eyes and lips: it would peek through the lid / mouth gaps
+                            Vector3 tc = (L.v[L.tris[i]] + L.v[L.tris[i + 1]] + L.v[L.tris[i + 2]]) / 3f;
+                            if ((tc - eyeL).sqrMagnitude < 0.035f * 0.035f || (tc - eyeR).sqrMagnitude < 0.035f * 0.035f) continue;
+                            if (tc.y > eyeL.y - 0.11f && tc.y < eyeL.y - 0.05f && tc.z > neck.z + 0.05f && Mathf.Abs(tc.x) < 0.035f) continue;
+                            tris.Add(sv + L.tris[i]); tris.Add(sv + L.tris[i + 1]); tris.Add(sv + L.tris[i + 2]); sub.Add(s2);
+                        }
                     }
+                    Shell(0.009f, 14f, Template.SubInner);
+                    Shell(0.003f, 30f, Template.SubFat);
                 }
                 else
                 {
@@ -412,33 +427,257 @@ namespace Gutroom
         public static Material MatFor(string key)
         {
             if (organMats.TryGetValue(key, out var m)) return m;
-            if (key == "bone")
+            float sm;
+            switch (key)
             {
-                Tex.Grunge(out var ga, out var gn);
-                m = Mats.Textured(ga, gn, new Color(0.95f, 0.9f, 0.78f), 0.45f, 0.6f, 0, 4f);
+                case "bone": sm = 0.5f; break;
+                case "lung": sm = 0.55f; break;
+                case "pancreas": sm = 0.6f; break;
+                case "brain": sm = 0.72f; break;
+                default: sm = 0.86f; break;   // wet serosa / capsule
             }
-            else
-            {
-                Color c; float sm;
-                switch (key)
-                {
-                    case "heart": c = new Color(1.3f, 0.35f, 0.35f); sm = 0.85f; break;
-                    case "lung": c = new Color(1.9f, 1.15f, 1.15f); sm = 0.45f; break;
-                    case "liver": c = new Color(0.75f, 0.22f, 0.18f); sm = 0.9f; break;
-                    case "stomach": c = new Color(2.0f, 1.3f, 1.2f); sm = 0.8f; break;
-                    case "spleen": c = new Color(0.9f, 0.25f, 0.45f); sm = 0.85f; break;
-                    case "kidney": c = new Color(1.1f, 0.35f, 0.3f); sm = 0.85f; break;
-                    case "pancreas": c = new Color(2.0f, 1.6f, 1.1f); sm = 0.7f; break;
-                    case "gut": c = new Color(2.0f, 1.35f, 1.25f); sm = 0.88f; break;
-                    case "bladder": c = new Color(2.0f, 1.7f, 1.3f); sm = 0.8f; break;
-                    case "brain": c = new Color(2.1f, 1.6f, 1.55f); sm = 0.7f; break;
-                    default: c = new Color(2.0f, 1.5f, 1.45f); sm = 0.6f; break;
-                }
-                Tex.Flesh(out var a, out var nrm);
-                m = Mats.Textured(a, nrm, c, sm, 1f, 0, 3f);
-            }
+            Tex.Organ(key, out var a, out var nrm);
+            m = Mats.Textured(a, nrm, Color.white, sm, 1f, 0, 1f);
             organMats[key] = m;
             return m;
+        }
+
+        // ---------------------------------------------------------------- real anatomy (BodyParts3D, CC BY 4.0)
+        /// <summary>
+        /// Fit the BodyParts3D organ and bone meshes (exported by Tools/bp3d_export.py) into this body:
+        /// trunk and head pieces are mapped into the reference anatomy space by landmarks and then warped like the
+        /// rest of the anatomy; limb bones are mapped joint-to-joint onto this rig's arms and legs.
+        /// </summary>
+        void BuildFromBp3d(byte[] data)
+        {
+            var lm = new Dictionary<string, Vector3>();
+            var bpLevels = new List<Vector4>();   // y, back z, front z, half width of the BP3D skin
+            var raw = new List<(string name, string bone, string mat, bool organ, bool vital, float mass, Vector3[] v, int[] t)>();
+            using (var r = new BinaryReader(new MemoryStream(data)))
+            {
+                string S() { int n = r.ReadInt32(); return Encoding.UTF8.GetString(r.ReadBytes(n)); }
+                if (Encoding.ASCII.GetString(r.ReadBytes(4)) != "BP3D") throw new Exception("bad bp3d data");
+                int ver = r.ReadInt32();
+                int nl = r.ReadInt32();
+                for (int i = 0; i < nl; i++) { string n = S(); lm[n] = new Vector3(r.ReadSingle(), r.ReadSingle(), r.ReadSingle()); }
+                if (ver >= 2)
+                {
+                    int nlev = r.ReadInt32();
+                    for (int i = 0; i < nlev; i++) bpLevels.Add(new Vector4(r.ReadSingle(), r.ReadSingle(), r.ReadSingle(), r.ReadSingle()));
+                }
+                int np = r.ReadInt32();
+                for (int k = 0; k < np; k++)
+                {
+                    string name = S(), bone = S(), mat = S();
+                    bool organ = r.ReadByte() != 0, vital = r.ReadByte() != 0; float mass = r.ReadSingle();
+                    int nv = r.ReadInt32(); var v = new Vector3[nv];
+                    for (int i = 0; i < nv; i++) v[i] = new Vector3(r.ReadSingle(), r.ReadSingle(), r.ReadSingle());
+                    int nt = r.ReadInt32(); var t = new int[nt];
+                    for (int i = 0; i < nt; i++) t[i] = r.ReadInt32();
+                    raw.Add((name, bone, mat, organ, vital, mass, v, t));
+                }
+            }
+
+            // ---- BP3D -> reference space
+            float bpHipY = (lm["left hip"].y + lm["right hip"].y) / 2, bpShY = (lm["left shoulder"].y + lm["right shoulder"].y) / 2;
+            float bpHipW = (lm["right hip"].x - lm["left hip"].x) / 2, bpShW = (lm["right shoulder"].x - lm["left shoulder"].x) / 2;
+            float refHipY = Anatomy.Hip(1).y, refShY = Anatomy.Shoulder(1).y;
+            float refHipW = Anatomy.Hip(1).x, refShW = Anatomy.Shoulder(1).x;
+            float spineZ = 0; int ns = 0;
+            foreach (var kv in lm) if (kv.Key.StartsWith("spine")) { spineZ += kv.Value.z; ns++; }
+            spineZ /= Mathf.Max(1, ns);
+            // trunk: match the BP3D skin cross-section to this body's skin cross-section at every height
+            float rigHipY = (Hip(-1).y + Hip(1).y) / 2, rigShY = (Shoulder(-1).y + Shoulder(1).y) / 2;
+            float sy = (rigShY - rigHipY) / (bpShY - bpHipY);
+            float Ymap(float y) => rigHipY + (y - bpHipY) * sy;
+            bool Section(float y, out float back, out float front, out float halfW)
+            {
+                back = 1e9f; front = -1e9f; halfW = 0;
+                foreach (var v in body.v) if (Mathf.Abs(v.y - y) < 0.016f && Mathf.Abs(v.x) < 0.04f) { back = Mathf.Min(back, v.z); front = Mathf.Max(front, v.z); }
+                if (front - back < 0.09f) return false;
+                float zc = (back + front) / 2, rmin = 1e9f, lmax = -1e9f;
+                foreach (var v in body.v)
+                    if (Mathf.Abs(v.y - y) < 0.016f && Mathf.Abs(v.z - zc) < 0.04f)
+                    { if (v.x > 0.02f) rmin = Mathf.Min(rmin, v.x); else if (v.x < -0.02f) lmax = Mathf.Max(lmax, v.x); }
+                if (rmin > 1e8f || lmax < -1e8f) return false;
+                halfW = (rmin - lmax) / 2;
+                return halfW > 0.07f && halfW < 0.24f;
+            }
+            int NL = bpLevels.Count;
+            var lvY = new float[NL]; var lvSx = new float[NL]; var lvZa = new float[NL]; var lvZb = new float[NL];
+            float shoulderRatio = Shoulder(1).x / lm["right shoulder"].x;
+            for (int i = 0; i < NL; i++)
+            {
+                var L = bpLevels[i];
+                lvY[i] = L.x;
+                if (Section(Ymap(L.x), out float mb, out float mf, out float mw))
+                {
+                    lvZa[i] = (mf - mb) / Mathf.Max(0.02f, L.z - L.y);
+                    lvZb[i] = mb - L.y * lvZa[i];
+                    // widths around the armpits merge with the arms in one model or the other: use the shoulder ratio there
+                    lvSx[i] = L.x > bpShY - 0.1f ? Mathf.Lerp(mw / Mathf.Max(0.02f, L.w), shoulderRatio, Mathf.InverseLerp(bpShY - 0.1f, bpShY - 0.04f, L.x))
+                                                 : mw / Mathf.Max(0.02f, L.w);
+                    if (L.x > bpShY + 0.02f) lvSx[i] = i > 0 ? lvSx[i - 1] : shoulderRatio;
+                }
+                else { lvZa[i] = i > 0 ? lvZa[i - 1] : 1; lvZb[i] = i > 0 ? lvZb[i - 1] : 0; lvSx[i] = i > 0 ? lvSx[i - 1] : 1; }
+                lvSx[i] = Mathf.Clamp(lvSx[i], 0.7f, 1.4f); lvZa[i] = Mathf.Clamp(lvZa[i], 0.7f, 1.4f);
+            }
+            // levels below the first valid one copy it
+            { int first = -1; for (int i = 0; i < NL; i++) if (Section(Ymap(lvY[i]), out _, out _, out _)) { first = i; break; }
+              for (int i = 0; i < first; i++) { lvSx[i] = lvSx[first]; lvZa[i] = lvZa[first]; lvZb[i] = lvZb[first]; } }
+            // smooth the per-level fit a little so the ribcage doesn't ripple
+            for (int pass = 0; pass < 2; pass++)
+                for (int i = 1; i < NL - 1; i++)
+                {
+                    lvSx[i] = (lvSx[i - 1] + 2 * lvSx[i] + lvSx[i + 1]) / 4;
+                    lvZa[i] = (lvZa[i - 1] + 2 * lvZa[i] + lvZa[i + 1]) / 4;
+                    lvZb[i] = (lvZb[i - 1] + 2 * lvZb[i] + lvZb[i + 1]) / 4;
+                }
+            Vector3 Trunk(Vector3 p)
+            {
+                if (NL == 0) return Warp(p);
+                int k = 0; float t = 0;
+                if (p.y <= lvY[0]) k = 0;
+                else if (p.y >= lvY[NL - 1]) { k = NL - 2; t = 1; }
+                else { while (k < NL - 2 && lvY[k + 1] < p.y) k++; t = (p.y - lvY[k]) / Mathf.Max(1e-5f, lvY[k + 1] - lvY[k]); }
+                k = Mathf.Clamp(k, 0, Mathf.Max(0, NL - 2));
+                int k1 = Mathf.Min(k + 1, NL - 1);
+                float sx = Mathf.Lerp(lvSx[k], lvSx[k1], t), za = Mathf.Lerp(lvZa[k], lvZa[k1], t), zb = Mathf.Lerp(lvZb[k], lvZb[k1], t);
+                return new Vector3(p.x * sx, Ymap(p.y), p.z * za + zb);
+            }
+            Debug.Log($"[Gutroom] trunk fit: {NL} skin levels, y scale {sy:F3}, x scale {lvSx[NL / 2]:F3}, z scale {lvZa[NL / 2]:F3}");
+            // head: fit the skull inside this head's skin (measured from the body mesh), scalp and face tissue as margin
+            Vector3 bpTop = lm["head top"];
+            Vector3 smn = Vector3.one * 1e9f, smx = -smn;
+            foreach (var pc in raw) if (pc.name == "skull") foreach (var v in pc.v) { if (v.y > bpTop.y - 0.11f) { smn = Vector3.Min(smn, v); smx = Vector3.Max(smx, v); } }
+            float eyeY = (eyeL.y + eyeR.y) / 2;
+            float hw = 0, hBack = 1e9f, hFront = -1e9f;
+            foreach (var v in body.v)
+            {
+                if (v.y < eyeY - 0.01f || v.y > top) continue;
+                if (v.y > eyeY + 0.03f && v.y < top - 0.03f) hw = Mathf.Max(hw, Mathf.Abs(v.x - neck.x));   // above the ears
+                hBack = Mathf.Min(hBack, v.z);
+                if (v.y > eyeY + 0.015f && v.y < eyeY + 0.06f) hFront = Mathf.Max(hFront, v.z);   // forehead, above the brow
+            }
+            float hk = Mathf.Min((hw - 0.008f) / ((smx.x - smn.x) / 2), (hFront - hBack - 0.016f) / (smx.z - smn.z));
+            hk = Mathf.Min(hk, (top - 0.008f - (eyeY - 0.03f)) / (bpTop.y - (smn.y + 0.035f)));
+            float headZ = (hBack + 0.007f) - smn.z * hk;
+            Vector3 HeadReal(Vector3 p) => new Vector3(neck.x + p.x * hk, top - 0.008f + (p.y - bpTop.y) * hk, headZ + p.z * hk);
+            Debug.Log($"[Gutroom] skull fit k={hk:F3} head half-width {hw:F3} depth {hFront - hBack:F3}");
+
+            // limb bones: similarity transform from a BP3D joint segment onto the rig's segment
+            // second axis (u0 in BP3D, u1 on the rig) fixes the roll around the bone, e.g. which way the palm faces;
+            // bones are stretched to the new length but only thickened a little
+            Func<Vector3, Vector3> Seg(Vector3 a0, Vector3 b0, Vector3 a1, Vector3 b1, Vector3 u0, Vector3 u1)
+            {
+                var f0 = Quaternion.LookRotation(b0 - a0, u0);
+                var f1 = Quaternion.LookRotation(b1 - a1, u1);
+                var inv0 = Quaternion.Inverse(f0);
+                float k = (b1 - a1).magnitude / Mathf.Max(1e-4f, (b0 - a0).magnitude);
+                float kt = Mathf.Clamp(Mathf.Sqrt(k), 0.85f, 1.08f);
+                return p =>
+                {
+                    var l = inv0 * (p - a0);   // local: z along the bone
+                    return a1 + f1 * new Vector3(l.x * kt, l.y * kt, l.z * k);
+                };
+            }
+
+            // skin lookup for the containment pass: body verts + normals hashed on a 3 cm grid
+            var bn = WeldedNormals(body.v, body.tris);
+            var grid = new Dictionary<Vector3Int, List<int>>();
+            Vector3Int Cell(Vector3 p) => new Vector3Int(Mathf.FloorToInt(p.x / 0.03f), Mathf.FloorToInt(p.y / 0.03f), Mathf.FloorToInt(p.z / 0.03f));
+            for (int i = 0; i < body.v.Length; i++)
+            {
+                var c = Cell(body.v[i]);
+                if (!grid.TryGetValue(c, out var l)) grid[c] = l = new List<int>();
+                l.Add(i);
+            }
+            int Nearest(Vector3 p)
+            {
+                var c = Cell(p); int best = -1; float bd = 1e9f;
+                for (int r = 1; r <= 3 && best < 0; r++)
+                    for (int x = -r; x <= r; x++) for (int y = -r; y <= r; y++) for (int z = -r; z <= r; z++)
+                        if (grid.TryGetValue(c + new Vector3Int(x, y, z), out var l))
+                            foreach (var i in l) { float d = (body.v[i] - p).sqrMagnitude; if (d < bd) { bd = d; best = i; } }
+                return best;
+            }
+            int pushed = 0, total = 0;
+            { Vector3 bc = Vector3.zero; foreach (var v in body.v) bc += v; bc /= body.v.Length; float sgn = 0; for (int i = 0; i < body.v.Length; i++) sgn += Vector3.Dot(bn[i], body.v[i] - bc); Debug.Log($"[Gutroom] skin normal orientation {(sgn > 0 ? "outward" : "INWARD")}"); }
+
+            foreach (var pc in raw)
+            {
+                PartId bone = (PartId)Enum.Parse(typeof(PartId), pc.bone);
+                Func<Vector3, Vector3> map = null;
+                bool left = pc.name.StartsWith("left "), limb = bone >= PartId.UpperArmL;
+                float s = left ? -1 : 1; string sd = left ? "left " : "right ";
+                if (!limb) map = bone == PartId.Head && pc.name != "neck spine" ? (Func<Vector3, Vector3>)HeadReal : Trunk;
+                // hand "width" axis, index knuckle -> little-finger knuckle. BP3D stands palms forward, thumbs out,
+                // so it points towards the body's midline.
+                string jl = left ? "joint-l-" : "joint-r-";
+                Vector3 bpWidth = new Vector3(-s, 0, 0);
+                Vector3 rigWidth = J.TryGetValue(jl + "finger-2-1", out var k2) && J.TryGetValue(jl + "finger-5-1", out var k5) ? k5 - k2 : bpWidth;
+                Vector3 fwd = Vector3.forward;
+                if (!limb) { }
+                else if (pc.name.EndsWith("humerus")) map = Seg(lm[sd + "shoulder"], lm[sd + "elbow"], Shoulder(s), Elbow(s), fwd, fwd);
+                else if (pc.name.EndsWith("forearm bones")) map = Seg(lm[sd + "elbow"], lm[sd + "wrist"], Elbow(s), Wrist(s), bpWidth, rigWidth);
+                else if (pc.name.EndsWith("hand bones")) map = Seg(lm[sd + "wrist"], lm[sd + "fingertip"], Wrist(s), Fingertip(s), bpWidth, rigWidth);
+                else if (pc.name.EndsWith("femur") || pc.name.EndsWith("kneecap")) map = Seg(lm[sd + "hip"], lm[sd + "knee"], Hip(s), Knee(s), fwd, fwd);
+                else if (pc.name.EndsWith("shin bones")) map = Seg(lm[sd + "knee"], lm[sd + "ankle"], Knee(s), Ankle(s), fwd, fwd);
+                else map = Seg(lm[sd + "ankle"], lm[sd + "toe"], Ankle(s), Toe(s), Vector3.up, Vector3.up);
+
+                var w = new Vector3[pc.v.Length];
+                Vector3 c = Vector3.zero;
+                // organs sit under the muscle layer, bones a little less deep
+                float margin = pc.organ ? 0.016f : limb ? 0.005f : 0.008f;
+                int pp = 0; float maxPush = 0;
+                for (int i = 0; i < w.Length; i++)
+                {
+                    w[i] = map(pc.v[i]);
+                    int q = Nearest(w[i]);
+                    if (q >= 0)
+                    {
+                        float o = Vector3.Dot(w[i] - body.v[q], bn[q]) + margin;
+                        if (o > 0) { w[i] -= bn[q] * o; pushed++; pp++; maxPush = Mathf.Max(maxPush, o); }
+                    }
+                    total++;
+                    c += w[i];
+                }
+                c /= Mathf.Max(1, w.Length);
+                if (pp > w.Length / 20) Debug.Log($"[Gutroom]   {pc.name}: {100f * pp / w.Length:F0}% pushed, max {maxPush * 100:F1} cm");
+                if (pc.name == "heart" || pc.name == "liver" || pc.name == "upper spine" || pc.name == "small intestine")
+                {
+                    Vector3 rc = Vector3.zero; foreach (var v in pc.v) rc += v; rc /= pc.v.Length;
+                    Vector3 mc = Trunk(rc);
+                    Section(mc.y, out float sb, out float sf, out float sw);
+                    Debug.Log($"[Gutroom]   {pc.name}: bp {rc} -> {mc}; skin there back {sb:F3} front {sf:F3} halfw {sw:F3}");
+                }
+                var uv = new Vector2[w.Length];
+                for (int i = 0; i < w.Length; i++)
+                {
+                    var d = w[i] - c;
+                    uv[i] = new Vector2(d.x + d.z, d.y + d.z * 0.5f) * 25f;
+                    w[i] = d;
+                }
+                var tris = (int[])pc.t.Clone();
+                var mesh = new Mesh { indexFormat = UnityEngine.Rendering.IndexFormat.UInt32, name = pc.name };
+                mesh.vertices = w; mesh.uv = uv; mesh.triangles = tris;
+                mesh.RecalculateNormals();
+                // make sure faces point outwards (closed meshes: normals should point away from the centre on average)
+                var nrm = mesh.normals; float dot = 0;
+                for (int i = 0; i < w.Length; i++) dot += Vector3.Dot(nrm[i], w[i]);
+                if (dot < 0)
+                {
+                    for (int i = 0; i < tris.Length; i += 3) { int x = tris[i + 1]; tris[i + 1] = tris[i + 2]; tris[i + 2] = x; }
+                    mesh.triangles = tris; mesh.RecalculateNormals();
+                }
+                mesh.RecalculateTangents(); mesh.RecalculateBounds();
+                Pieces.Add(new Piece { name = pc.name, bone = bone, mesh = mesh, center = c, matKey = pc.mat, mass = pc.mass, organ = pc.organ, vital = pc.vital });
+            }
+
+            Debug.Log($"[Gutroom] anatomy fit: pushed {pushed} of {total} vertices back under the skin");
+            // BodyParts3D has no spleen: keep the sculpted one
+            AddRef("spleen", PartId.Abdomen, p => Sdf.Ellipsoid(p, new Vector3(-0.1f, 1.215f, -0.035f), new Vector3(0.022f, 0.045f, 0.032f)),
+                new Vector3(-0.1f, 1.215f, -0.035f), new Vector3(0.04f, 0.06f, 0.05f), 0.004f, "spleen", 0.15f, true);
         }
 
         // ---------------------------------------------------------------- baking

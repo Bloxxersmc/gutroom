@@ -286,7 +286,7 @@ namespace Gutroom
 
         public void Release()
         {
-            if (tearPart) tearPart.SetStretch(0);
+            if (tearPart) tearPart.ReleaseTear();
             grabbed = null; ripProgress = 0; tearPart = null; tearOrgan = null;
         }
 
@@ -366,29 +366,24 @@ namespace Gutroom
             }
 
             var tp = bp && bp.bot ? TearTarget(bp) : null;
-            if (tp != tearPart) { if (tearPart) tearPart.SetStretch(0); tearPart = tp; ripProgress = 0; crunched = false; screamed = false; }
+            if (tp != tearPart) { if (tearPart) tearPart.ReleaseTear(); tearPart = tp; ripProgress = 0; crunched = false; screamed = false; }
             if (tp)
             {
-                // torsos and broken limbs are easier to pull apart once they are already damaged
-                float ease = (tp.broken ? 1.5f : 1f) * Mathf.Lerp(1.6f, 1f, Mathf.Clamp01(tp.hp / tp.maxHp)) * (tp.IsTorso ? 0.6f : 1f);
-                ripProgress += rate * ease * Time.fixedDeltaTime;
-                float maxStretch = tp.IsTorso ? 0.2f : tp.id == PartId.Head ? 0.1f : 0.13f;
-                tp.SetStretch(Mathf.SmoothStep(0, maxStretch, ripProgress));
+                // the load on the tearing joint is the player's pull along the limb, away from the joint;
+                // holding R means really heaving on it
+                Vector3 jw = tp.transform.position;
+                Vector3 pullDir = (p - jw).sqrMagnitude > 1e-6f ? (p - jw).normalized : err.normalized;
+                // the hand spring's pull along the limb, plus a full-body heave (~900 N, a strong adult's pull) while R is held
+                float load = Mathf.Max(0, Vector3.Dot(Vector3.ClampMagnitude(f, 2200f), pullDir)) + (ripKey ? 900f : 0f);
+                if (AutoTest.Running && Time.frameCount % 20 == 0) Debug.Log($"[tear] {tp.id} load {load:F0}N gap {tp.tearGap * 1000:F1}mm progress {tp.TearProgress:F2}");
+                bool off = tp.ApplyTearLoad(load, Time.fixedDeltaTime);
+                ripProgress = tp.TearProgress;
                 var bot = tp.bot;
-                if (ripProgress > 0.15f && bot.alive && bot.PieceWithHead().Contains(tp)) bot.brain.Agony(tp, ripProgress);
-                if (ripProgress > 0.45f && !crunched)
-                {
-                    crunched = true;
-                    Sfx.Play(Sfx.Crunch(), tp.transform.position, 1f, 0.12f);   // the joint pops out of its socket
-                    tp.boneHp = Mathf.Min(tp.boneHp, 0);
-                    tp.broken = true;
-                    Blood.Burst(tp.transform.position, -err.normalized, 15, 1.5f);
-                }
-                if (ripProgress > 0.3f && !screamed) { screamed = true; Sfx.Play(Sfx.Squelch, p, 0.5f); }
-                if (ripProgress >= 1f)
+                if (tp.tearGap > 0.01f && bot.alive && bot.PieceWithHead().Contains(tp)) bot.brain.Agony(tp, ripProgress);
+                if (off)
                 {
                     tp.bot.Dismember(tp, DamageType.Rip, err.normalized);
-                    tearPart = null; ripProgress = 0; screamed = false; crunched = false;
+                    tearPart = null; ripProgress = 0;
                 }
                 return;
             }

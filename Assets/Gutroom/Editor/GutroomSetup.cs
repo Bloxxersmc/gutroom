@@ -34,6 +34,8 @@ public static class GutroomSetup
         Template("Transparent", "Universal Render Pipeline/Lit");
         Template("Particle", "Universal Render Pipeline/Particles/Unlit");
         Template("Cutout", "Universal Render Pipeline/Lit");
+        Template("Wound", "Gutroom/Wound");
+        Template("WoundNormal", "Gutroom/Wound");
 
         PlayerSettings.colorSpace = ColorSpace.Linear;
         PlayerSettings.productName = "GUTROOM";

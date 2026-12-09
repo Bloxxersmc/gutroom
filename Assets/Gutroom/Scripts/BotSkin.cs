@@ -19,6 +19,23 @@ namespace Gutroom
         public Rig.Template T;
         public HashSet<int> boneSet = new HashSet<int>();
 
+        /// <summary>Wound capsules (bind space) shared by every piece of one body; drawn by the Gutroom/Wound shader.</summary>
+        public class WoundSet
+        {
+            public const int Max = 32;
+            public readonly Vector4[] a = new Vector4[Max], b = new Vector4[Max];
+            public int count;
+            public readonly List<Material> mats = new List<Material>();
+            public void Upload()
+            {
+                foreach (var m in mats)
+                {
+                    m.SetVectorArray("_WoundA", a); m.SetVectorArray("_WoundB", b); m.SetFloat("_WoundCount", count);
+                }
+            }
+        }
+        public WoundSet wounds;
+
         public static BotSkin Create(Bot bot, Rig.Template T, Transform[] bones, Material[] mats)
         {
             var go = new GameObject("Skin");
@@ -30,6 +47,9 @@ namespace Gutroom
             for (int i = 0; i < s.alive.Length; i++) s.alive[i] = true;
             s.weights = (BoneWeight[])T.weights.Clone();
             for (int i = 0; i < Anatomy.BoneCount; i++) s.boneSet.Add(i);
+            s.wounds = new WoundSet();
+            foreach (var m in mats) if (m && m.HasProperty("_WoundCount")) s.wounds.mats.Add(m);
+            s.wounds.Upload();
             s.Setup(bones, mats, bones[0]);
             return s;
         }
@@ -44,6 +64,7 @@ namespace Gutroom
             mesh.normals = T.norms;
             mesh.tangents = T.tangents;
             mesh.uv = T.uvs;
+            mesh.SetUVs(3, WoundPositions(T));   // bind-space position for the wound shader
             mesh.boneWeights = weights;
             mesh.bindposes = T.bindposes;
             mesh.subMeshCount = T.subCount;
@@ -73,6 +94,48 @@ namespace Gutroom
         /// <summary>Remove triangles whose centroid lies within r of the segment a-b (bind space).</summary>
         public int Cut(Vector3 a, Vector3 b, float r, bool skinLayer, bool innerLayer)
         {
+            if (skinLayer && wounds != null)
+            {
+                AddWound(a, b, r, 0.5f);
+                if (!innerLayer) return 1;
+                skinLayer = false;
+            }
+            return CutTris(a, b, r, skinLayer, innerLayer);
+        }
+
+        /// <summary>Open (or widen) a torn hole in the skin and clothes. rag 0 = clean cut, 1 = shredded.</summary>
+        public void AddWound(Vector3 a, Vector3 b, float r, float rag)
+        {
+            var W = wounds;
+            // grow an existing wound at the same place instead of stacking
+            for (int i = 0; i < W.count; i++)
+                if (((Vector3)W.a[i] - a).sqrMagnitude < 1e-6f && ((Vector3)W.b[i] - b).sqrMagnitude < 1e-6f)
+                { W.a[i].w = Mathf.Max(W.a[i].w, r); W.b[i].w = rag; W.Upload(); return; }
+            if (W.count >= WoundSet.Max)
+            {
+                // out of slots: merge the two smallest-indexed (oldest) small wounds by cutting the oldest into the mesh
+                CutTris(W.a[0], W.b[0], W.a[0].w, true, false);
+                for (int i = 1; i < W.count; i++) { W.a[i - 1] = W.a[i]; W.b[i - 1] = W.b[i]; }
+                W.count--;
+            }
+            W.a[W.count] = new Vector4(a.x, a.y, a.z, r);
+            W.b[W.count] = new Vector4(b.x, b.y, b.z, rag);
+            W.count++;
+            W.Upload();
+        }
+
+        /// <summary>Change a wound's radius in place (used while a joint is being pulled apart).</summary>
+        public int SetWound(int slot, Vector3 a, Vector3 b, float r, float rag)
+        {
+            var W = wounds;
+            if (slot < 0 || slot >= W.count) { AddWound(a, b, r, rag); return W.count - 1; }
+            W.a[slot] = new Vector4(a.x, a.y, a.z, r); W.b[slot] = new Vector4(b.x, b.y, b.z, rag);
+            W.Upload();
+            return slot;
+        }
+
+        int CutTris(Vector3 a, Vector3 b, float r, bool skinLayer, bool innerLayer)
+        {
             float r2 = r * r;
             Vector3 ab = b - a;
             float ab2 = Mathf.Max(ab.sqrMagnitude, 1e-8f);
@@ -80,7 +143,7 @@ namespace Gutroom
             for (int t = 0; t < alive.Length; t++)
             {
                 if (!alive[t]) continue;
-                bool inner = T.triSub[t] == Rig.Template.SubInner;
+                bool inner = T.triSub[t] == Rig.Template.SubInner || T.triSub[t] == Rig.Template.SubFat;
                 if (inner ? !innerLayer : !skinLayer) continue;
                 Vector3 p = T.triCent[t] - a;
                 float h = Mathf.Clamp01(Vector3.Dot(p, ab) / ab2);
@@ -88,6 +151,78 @@ namespace Gutroom
             }
             if (n > 0) Rebuild();
             return n;
+        }
+
+        static readonly Dictionary<Rig.Template, int[]> skinVerts = new Dictionary<Rig.Template, int[]>();
+        static readonly Dictionary<Rig.Template, Vector3[]> woundPos = new Dictionary<Rig.Template, Vector3[]>();
+
+        /// <summary>
+        /// Positions the wound shader tests. Skin uses its own; clothes use the nearest skin point under them, so a
+        /// hole in the skin always goes through the shirt or trousers on top of it, however loose they hang.
+        /// </summary>
+        static Vector3[] WoundPositions(Rig.Template T)
+        {
+            if (woundPos.TryGetValue(T, out var wp)) return wp;
+            wp = (Vector3[])T.verts.Clone();
+            var isSkin = new bool[T.verts.Length]; var isCloth = new bool[T.verts.Length];
+            for (int t = 0; t < T.triSub.Length; t++)
+            {
+                int sub = T.triSub[t];
+                var L = sub >= 3 ? T.subLayer[sub] : null;
+                bool cloth = L != null && L.kind != "hair" && L.kind != "eyebrows" && L.kind != "eyelashes" && L.kind != "eyes" && L.kind != "teeth" && L.kind != "tongue";
+                for (int k = 0; k < 3; k++)
+                {
+                    int v = T.tris[t * 3 + k];
+                    if (sub == Rig.Template.SubSkin) isSkin[v] = true; else if (cloth) isCloth[v] = true;
+                }
+            }
+            // include the skin hidden under clothes (it is in the mesh data even if its triangles were dropped)
+            var grid = new Dictionary<Vector3Int, List<int>>();
+            Vector3Int C(Vector3 p) => new Vector3Int(Mathf.FloorToInt(p.x / 0.04f), Mathf.FloorToInt(p.y / 0.04f), Mathf.FloorToInt(p.z / 0.04f));
+            int bodyN = T.bodyVerts > 0 ? T.bodyVerts : T.verts.Length;
+            for (int i = 0; i < bodyN; i++)
+            {
+                var c = C(T.verts[i]);
+                if (!grid.TryGetValue(c, out var l)) grid[c] = l = new List<int>();
+                l.Add(i);
+            }
+            for (int i = 0; i < wp.Length; i++)
+            {
+                if (!isCloth[i]) continue;
+                var c = C(T.verts[i]); float bd = 1e9f; int best = -1;
+                for (int x = -1; x <= 1; x++) for (int y = -1; y <= 1; y++) for (int z = -1; z <= 1; z++)
+                    if (grid.TryGetValue(c + new Vector3Int(x, y, z), out var l))
+                        foreach (var j in l) { float d = (T.verts[j] - T.verts[i]).sqrMagnitude; if (d < bd) { bd = d; best = j; } }
+                if (best >= 0) wp[i] = T.verts[best];
+            }
+            woundPos[T] = wp;
+            return wp;
+        }
+
+        /// <summary>
+        /// Where a ray (bind space) first meets the skin: hits land on the physics colliders, which sit under the
+        /// skin, so wounds are moved out to the real surface before they are cut.
+        /// </summary>
+        public Vector3 ToSurface(Vector3 p, Vector3 dirIn)
+        {
+            if (!skinVerts.TryGetValue(T, out var sv))
+            {
+                // every body vertex, including skin under clothes (its triangles are dropped, its vertices are not)
+                int n = T.bodyVerts > 0 ? T.bodyVerts : T.verts.Length;
+                sv = new int[n]; for (int i = 0; i < n; i++) sv[i] = i;
+                skinVerts[T] = sv;
+            }
+            dirIn = dirIn.sqrMagnitude > 1e-8f ? dirIn.normalized : Vector3.forward;
+            Vector3 o = p - dirIn * 0.2f;
+            float bestT = 1e9f; Vector3 best = p;
+            foreach (int i in sv)
+            {
+                Vector3 d = T.verts[i] - o;
+                float t = Vector3.Dot(d, dirIn);
+                if (t < 0 || t > 0.45f || t >= bestT) continue;
+                if ((d - dirIn * t).sqrMagnitude < 0.012f * 0.012f) { bestT = t; best = T.verts[i]; }
+            }
+            return best;
         }
 
         public void RemoveBone(int bone)
@@ -106,6 +241,7 @@ namespace Gutroom
             var piece = go.AddComponent<BotSkin>();
             piece.bot = bot;
             piece.T = T;
+            piece.wounds = wounds;
             piece.alive = new bool[alive.Length];
             piece.weights = (BoneWeight[])weights.Clone();
             for (int t = 0; t < alive.Length; t++)

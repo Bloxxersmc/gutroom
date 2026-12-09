@@ -6,7 +6,7 @@ namespace Gutroom
     /// <summary>Runtime materials cloned from template assets in Resources (so builds keep the needed shader variants).</summary>
     public static class Mats
     {
-        static Material tLit, tNormal, tEmissive, tTransparent, tParticle, tCutout;
+        static Material tLit, tNormal, tEmissive, tTransparent, tParticle, tCutout, tWound, tWoundN;
 
         static Material Load(ref Material cache, string name)
         {
@@ -14,7 +14,7 @@ namespace Gutroom
             cache = Resources.Load<Material>("GutroomMats/" + name);
             if (!cache)
             {
-                var sh = Shader.Find(name == "Particle" ? "Universal Render Pipeline/Particles/Unlit" : "Universal Render Pipeline/Lit");
+                var sh = Shader.Find(name == "Particle" ? "Universal Render Pipeline/Particles/Unlit" : name.StartsWith("Wound") ? "Gutroom/Wound" : "Universal Render Pipeline/Lit");
                 if (!sh) sh = Shader.Find("Standard");
                 cache = new Material(sh);
                 ConfigureTemplate(cache, name);
@@ -24,7 +24,7 @@ namespace Gutroom
 
         public static void ConfigureTemplate(Material m, string name)
         {
-            if (name == "Normal") m.EnableKeyword("_NORMALMAP");
+            if (name == "Normal" || name == "WoundNormal") m.EnableKeyword("_NORMALMAP");
             if (name == "Emissive") { m.EnableKeyword("_EMISSION"); m.globalIlluminationFlags = MaterialGlobalIlluminationFlags.None; }
             if (name == "Transparent" || name == "Particle") SetupTransparent(m);
             if (name == "Cutout")
@@ -75,6 +75,35 @@ namespace Gutroom
             m.SetFloat("_Metallic", metal);
             return m;
         }
+
+        /// <summary>Skin / clothing that wounds can be cut into (Gutroom/Wound shader).</summary>
+        public static Material Wound(Texture2D albedo, Texture2D normal, Color tint, float smooth)
+        {
+            var m = new Material(normal ? Load(ref tWoundN, "WoundNormal") : Load(ref tWound, "Wound"));
+            m.SetColor("_BaseColor", tint);
+            m.SetTexture("_BaseMap", albedo);
+            if (normal) { m.SetTexture("_BumpMap", normal); m.SetFloat("_BumpScale", 1f); }
+            m.SetFloat("_Smoothness", smooth);
+            m.SetFloat("_Metallic", 0);
+            m.SetFloat("_WoundCount", 0);
+            return m;
+        }
+
+        /// <summary>Subcutaneous fat shell of one bot: its holes are smaller than the skin's, so a ring of fat shows in every wound.</summary>
+        public static Material FatLayer()
+        {
+            Tex.Fat(out var a, out var n);
+            var m = Wound(a, n, Color.white, 0.62f);
+            m.SetFloat("_WoundScale", 0.78f);
+            m.SetFloat("_WoundLayer", 1f);
+            return m;
+        }
+        static Material fat;
+        /// <summary>Fat for strands and loose bits (not wound-clipped).</summary>
+        public static Material Fat() { if (!fat) { Tex.Fat(out var a, out var n); fat = Textured(a, n, Color.white, 0.62f, 1f, 0, 1f); fat.SetFloat("_Cull", 0); } return fat; }
+
+        static Material muscle;
+        public static Material Muscle() { if (!muscle) { Tex.Muscle(out var a, out var n); muscle = Textured(a, n, Color.white, 0.72f, 1.3f, 0, 1f); muscle.SetFloat("_Cull", 0); muscle.doubleSidedGI = true; } return muscle; }
 
         public static Material Cutout(Texture2D albedo, Color tint, float smooth)
         {
