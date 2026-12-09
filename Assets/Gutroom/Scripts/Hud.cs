@@ -92,6 +92,7 @@ namespace Gutroom
 
         void OnGUI()
         {
+            if (VR.VRMode.On || VR.VRMode.Menu) return;   // the headset has its own HUD
             Styles();
             var pl = PlayerController.I;
             if (!pl) return;

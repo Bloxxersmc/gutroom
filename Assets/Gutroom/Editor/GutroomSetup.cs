@@ -155,9 +155,17 @@ public static class GutroomSetup
         AssetDatabase.CreateAsset(m, path);
     }
 
+    /// <summary>Assets the headset mode loads at runtime (a shader nothing else references would be stripped).</summary>
+    static void EnsureVRAssets()
+    {
+        Template("Blit", "Universal Render Pipeline/Unlit");
+        AssetDatabase.SaveAssets();
+    }
+
     [MenuItem("Gutroom/Build Windows")]
     public static void BuildWindows()
     {
+        EnsureVRAssets();
         var r = BuildPipeline.BuildPlayer(new BuildPlayerOptions
         {
             scenes = new[] { ScenePath },
@@ -172,6 +180,7 @@ public static class GutroomSetup
     [MenuItem("Gutroom/Build WebGL")]
     public static void BuildWebGL()
     {
+        EnsureVRAssets();
         EditorUserBuildSettings.SwitchActiveBuildTarget(BuildTargetGroup.WebGL, BuildTarget.WebGL);
         PlayerSettings.WebGL.compressionFormat = WebGLCompressionFormat.Gzip;
         PlayerSettings.WebGL.decompressionFallback = true;      // GitHub Pages does not send Content-Encoding for .gz
@@ -188,6 +197,43 @@ public static class GutroomSetup
             options = BuildOptions.None,
         });
         Debug.Log("[Gutroom] webgl build result: " + r.summary.result + " errors=" + r.summary.totalErrors + " size=" + r.summary.totalSize);
+        if (Application.isBatchMode && r.summary.result != UnityEditor.Build.Reporting.BuildResult.Succeeded) EditorApplication.Exit(1);
+    }
+
+    [MenuItem("Gutroom/Build Android (phone VR)")]
+    public static void BuildAndroid()
+    {
+        EnsureVRAssets();
+        EditorUserBuildSettings.SwitchActiveBuildTarget(BuildTargetGroup.Android, BuildTarget.Android);
+        var nt = UnityEditor.Build.NamedBuildTarget.Android;
+        PlayerSettings.SetApplicationIdentifier(nt, "com.gutroom.vr");
+        PlayerSettings.bundleVersion = "0.1";
+        PlayerSettings.Android.bundleVersionCode = 1;
+        PlayerSettings.Android.minSdkVersion = AndroidSdkVersions.AndroidApiLevel26;          // VibrationEffect, Vulkan
+        PlayerSettings.Android.targetArchitectures = AndroidArchitecture.ARM64;
+        PlayerSettings.SetScriptingBackend(nt, ScriptingImplementation.IL2CPP);
+        PlayerSettings.SetManagedStrippingLevel(nt, ManagedStrippingLevel.Low);
+        PlayerSettings.SetUseDefaultGraphicsAPIs(BuildTarget.Android, false);
+        PlayerSettings.SetGraphicsAPIs(BuildTarget.Android, new[] { UnityEngine.Rendering.GraphicsDeviceType.Vulkan, UnityEngine.Rendering.GraphicsDeviceType.OpenGLES3 });
+        PlayerSettings.defaultInterfaceOrientation = UIOrientation.LandscapeLeft;
+        PlayerSettings.allowedAutorotateToPortrait = false;
+        PlayerSettings.allowedAutorotateToPortraitUpsideDown = false;
+        PlayerSettings.allowedAutorotateToLandscapeLeft = true;
+        PlayerSettings.allowedAutorotateToLandscapeRight = false;
+        PlayerSettings.Android.forceInternetPermission = true;                                   // talk to Ollama on the PC
+        PlayerSettings.insecureHttpOption = InsecureHttpOption.AlwaysAllowed;                    // Ollama is plain http on the LAN
+        PlayerSettings.Android.renderOutsideSafeArea = true;
+        PlayerSettings.Android.startInFullscreen = true;
+        EditorUserBuildSettings.androidBuildSystem = AndroidBuildSystem.Gradle;
+        EditorUserBuildSettings.buildAppBundle = false;
+        var r = BuildPipeline.BuildPlayer(new BuildPlayerOptions
+        {
+            scenes = new[] { ScenePath },
+            locationPathName = "Builds/android/Gutroom.apk",
+            target = BuildTarget.Android,
+            options = BuildOptions.None,
+        });
+        Debug.Log("[Gutroom] android build result: " + r.summary.result + " errors=" + r.summary.totalErrors + " size=" + r.summary.totalSize);
         if (Application.isBatchMode && r.summary.result != UnityEditor.Build.Reporting.BuildResult.Succeeded) EditorApplication.Exit(1);
     }
 

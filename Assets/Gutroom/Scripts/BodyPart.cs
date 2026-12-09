@@ -51,6 +51,7 @@ namespace Gutroom
         int tearSlot = -1;
         public float TearProgress => layers == null ? 0 : Mathf.Clamp01(tearGap / (layers[layers.Length - 1].e * tearSpan));
         public bool Dislocated => layers != null && layers[0].failed;
+        public int FailedLayers { get { int n = 0; if (layers != null) foreach (var l in layers) if (l.failed) n++; return n; } }
 
         float Strength => IsTorso ? 1.0f : id == PartId.Head ? 1.3f : id == PartId.ThighL || id == PartId.ThighR ? 1.7f
                         : id == PartId.ShinL || id == PartId.ShinR ? 1.1f : id == PartId.UpperArmL || id == PartId.UpperArmR ? 0.9f : 0.65f;

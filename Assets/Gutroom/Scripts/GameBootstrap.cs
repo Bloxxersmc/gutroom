@@ -35,14 +35,15 @@ namespace Gutroom
             var level = new GameObject("Level");
             rooms = LevelBuilder.Build(level.transform, out var spawn, out var spawnYaw);
             PostFx();
-            PlayerController.Spawn(spawn, spawnYaw);
+            var player = PlayerController.Spawn(spawn, spawnYaw);
             new GameObject("Ollama").AddComponent<OllamaClient>();
             new GameObject("Voice").AddComponent<Voice>();
             new GameObject("HUD").AddComponent<Hud>();
+            if (VR.VRMode.Wanted()) VR.VRMode.Boot(player);
             SpawnBots();
 
             foreach (var a in System.Environment.GetCommandLineArgs())
-                if (a == "-gutroomtest") gameObject.AddComponent<AutoTest>();
+                if (a == "-gutroomtest") { if (VR.VRMode.Sim) gameObject.AddComponent<VR.VRTest>(); else gameObject.AddComponent<AutoTest>(); }
         }
 
         IEnumerator Start()

@@ -16,13 +16,21 @@ namespace Gutroom
         public Transform CamT => cam.transform;
 
         // grabbing / ripping
-        public Rigidbody grabbed;
-        public float ripProgress, tension;
-        Vector3 grabLocal;
+        public readonly Grip grip = new Grip();
+        public Rigidbody grabbed => grip.rb;
+        public float ripProgress => grip.ripProgress;
+        public float tension => grip.tension;
         float grabDist;
-        bool screamed, crunched;
-        BodyPart tearPart;   // the part whose joint is being torn
-        Organ tearOrgan;
+        public Vector2 extMove;                 // VR: touch / gamepad walking
+        Quaternion? headPose;                   // VR: gyro head orientation (world)
+
+        /// <summary>VR: the body turns with the head's yaw; the camera takes the rest (pitch and roll).</summary>
+        public void SetHead(Quaternion q)
+        {
+            headPose = q;
+            yaw = q.eulerAngles.y;
+            ApplyLook();
+        }
         Transform nailVm;
 
         CharacterController cc;
@@ -116,6 +124,8 @@ namespace Gutroom
             Util.NoShadows(nailVm.gameObject);
         }
 
+        public void SelectTool(Tool t) => Select(t);
+
         void Select(Tool t)
         {
             if (grabbed && t != Tool.Hands) Release();
@@ -127,6 +137,14 @@ namespace Gutroom
 
         void Update()
         {
+            if (VR.VRMode.On || VR.VRMode.Menu)
+            {
+                if (vmRoot.gameObject.activeSelf) vmRoot.gameObject.SetActive(false);   // tools are held in your tracked hand
+                Move(false);
+                if (Input.GetKeyDown(KeyCode.G) || Input.GetKeyDown(KeyCode.JoystickButton3)) SpawnBotHere();
+                return;
+            }
+            if (!vmRoot.gameObject.activeSelf) vmRoot.gameObject.SetActive(true);
             bool typing = Hud.I && Hud.I.typing;
             if (!typing)
             {
@@ -153,6 +171,13 @@ namespace Gutroom
 
         void ApplyLook()
         {
+            if (headPose.HasValue && VR.VRMode.On)
+            {
+                var q = headPose.Value;
+                transform.rotation = Quaternion.Euler(0, yaw, 0);
+                CamT.localRotation = Quaternion.Inverse(transform.rotation) * q;
+                return;
+            }
             transform.rotation = Quaternion.Euler(0, yaw, 0);
             CamT.localRotation = Quaternion.Euler(pitch - recoil, 0, 0);
         }
@@ -167,6 +192,7 @@ namespace Gutroom
                 if (Input.GetKey(KeyCode.D)) input.x += 1;
                 if (Input.GetKey(KeyCode.A)) input.x -= 1;
             }
+            if (VR.VRMode.On) { input.x += extMove.x; input.z += extMove.y; }
             crouched = !typing && (Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.C));
             cc.height = Mathf.MoveTowards(cc.height, crouched ? 1.1f : 1.8f, Time.deltaTime * 5f);
             cc.center = new Vector3(0, cc.height / 2f, 0);
@@ -182,7 +208,7 @@ namespace Gutroom
             cc.Move(move * Time.deltaTime);
             float camH = cc.height - 0.15f;
             bob += input.sqrMagnitude > 0 && cc.isGrounded ? Time.deltaTime * speed * 2.2f : 0;
-            CamT.localPosition = new Vector3(0, camH + Mathf.Sin(bob * 2f) * 0.025f, 0);
+            CamT.localPosition = new Vector3(0, camH + (VR.VRMode.On ? 0f : Mathf.Sin(bob * 2f) * 0.025f), 0);   // no head bob in a headset
             recoil = Mathf.MoveTowards(recoil, 0, Time.deltaTime * 25f);
             ApplyLook();
         }
@@ -241,54 +267,11 @@ namespace Gutroom
 
         public void Grab(Rigidbody rb, Vector3 point, float dist)
         {
-            var bp = rb.GetComponent<BodyPart>();
-            if (bp && bp.bot && !bp.bot.ragdoll) bp.bot.GoRagdoll();
-            // reaching into an opened body pulls an organ out instead
-            if (bp && bp.bot)
-            {
-                var o = ExposedOrganNear(bp, point);
-                if (o)
-                {
-                    o.Loosen((CamT.position - o.transform.position).normalized * 0.8f);
-                    rb = o.rb;
-                    point = o.transform.position;
-                    bp = null;
-                    Sfx.Play(Sfx.Squelch, point, 0.7f);
-                }
-            }
-            if (!rb || rb.isKinematic) return;
-            grabbed = rb;
-            grabLocal = grabbed.transform.InverseTransformPoint(point);
-            grabDist = Mathf.Max(0.6f, dist);
-            ripProgress = 0; screamed = false; crunched = false;
-            if (bp && bp.bot && bp.bot.alive && bp.bot.PieceWithHead().Contains(bp)) bp.bot.brain.OnGrabbed(bp);
+            if (grip.Grab(rb, point, CamT.position)) grabDist = Mathf.Max(0.6f, dist);
         }
 
-        /// <summary>An organ/bone of this part that a wound has exposed and that lies close to where we reached in.</summary>
-        static Organ ExposedOrganNear(BodyPart bp, Vector3 p)
-        {
-            bool open = bp.id == PartId.Abdomen && (bp.bot.eviscerated || bp.bot.tornInHalf)
-                     || bp.id == PartId.Chest && (bp.bot.chestOpen || bp.bot.tornInHalf)
-                     || bp.id == PartId.Pelvis && bp.bot.tornInHalf
-                     || bp.id == PartId.Head && bp.broken;
-            if (!open) return null;
-            Organ best = null; float bd = 0.16f;
-            foreach (var o in bp.organs)
-            {
-                if (!o || o.free || o.loose || !o.gameObject.activeInHierarchy) continue;
-                var r = o.GetComponent<Renderer>();
-                float d = r ? Vector3.Distance(r.bounds.ClosestPoint(p), p) : Vector3.Distance(o.transform.position, p);
-                if (!o.organ) d += 0.03f;   // prefer soft organs over bones
-                if (d < bd) { bd = d; best = o; }
-            }
-            return best;
-        }
+        public void Release() => grip.Release();
 
-        public void Release()
-        {
-            if (tearPart) tearPart.ReleaseTear();
-            grabbed = null; ripProgress = 0; tearPart = null; tearOrgan = null;
-        }
 
         void Throw()
         {
@@ -298,129 +281,36 @@ namespace Gutroom
             Release();
         }
 
-        /// <summary>Which joint gives when you pull: with a pinned body, the joint between your hand and the nail under the most strain.</summary>
-        static BodyPart TearTarget(BodyPart grabbedPart)
-        {
-            var bot = grabbedPart.bot;
-            BodyPart pinned = null;
-            foreach (var p in bot.parts.Values)
-                if (p && p != grabbedPart && p.GetComponent<FixedJoint>() && Connected(grabbedPart, p)) { pinned = p; break; }
-            if (!pinned) return grabbedPart.joint && grabbedPart.severable ? grabbedPart : null;
-            // path grabbed -> pinned through the joint tree
-            var a = Ancestors(grabbedPart); var b = Ancestors(pinned);
-            BodyPart common = null;
-            foreach (var x in a) if (b.Contains(x)) { common = x; break; }
-            BodyPart best = null; float bf = -1;
-            void Consider(BodyPart x)
-            {
-                if (!x.joint || !x.severable) return;
-                float f = x.joint.currentForce.magnitude + 0.001f;
-                if (x.IsLimb) f *= 1.5f;   // limbs give before the spine
-                if (f > bf) { bf = f; best = x; }
-            }
-            // the nailed limb stays behind: tear along its chain (knee, hip, elbow, shoulder...)
-            foreach (var x in b) { if (x == common) break; Consider(x); }
-            if (!best) foreach (var x in a) { if (x == common) break; Consider(x); }
-            return best;
-        }
-
-        static List<BodyPart> Ancestors(BodyPart p)
-        {
-            var l = new List<BodyPart>();
-            while (p) { l.Add(p); p = p.joint ? p.parentPart : null; }
-            return l;
-        }
-
-        static bool Connected(BodyPart a, BodyPart b)
-        {
-            var ra = Ancestors(a); var rb = Ancestors(b);
-            return ra[ra.Count - 1] == rb[rb.Count - 1];
-        }
-
         void FixedUpdate()
         {
-            if (!grabbed) { tension = 0; return; }
-            Vector3 target = CamT.position + CamT.forward * grabDist;
-            Vector3 p = grabbed.transform.TransformPoint(grabLocal);
-            Vector3 err = target - p;
-            tension = err.magnitude;
-            if (tension > 3f) { Release(); return; }
-            float m = Mathf.Clamp(grabbed.mass, 0.2f, 6f);
-            Vector3 f = (err * 350f - grabbed.GetPointVelocity(p) * 35f) * m;
-            grabbed.AddForceAtPosition(Vector3.ClampMagnitude(f, 2200f), p, ForceMode.Force);
-            if (grabbed.mass < 2f) grabbed.angularVelocity *= 0.9f;
-
+            if (VR.VRMode.On || !grip.Held) return;   // in VR each tracked hand drives its own grip
             bool ripKey = Input.GetKey(KeyCode.R) || AutoTest.RipHeld;
-            var bp = grabbed.GetComponent<BodyPart>();
-            var organ = grabbed.GetComponent<Organ>();
-            float rate = Mathf.Max(0, tension - 0.25f) * 1.6f + (ripKey ? 0.9f : 0f);
-
-            if (organ && organ.joint && !organ.free)
-            {
-                tearOrgan = organ;
-                ripProgress += rate * 0.8f * Time.fixedDeltaTime;
-                organ.SetStretch(ripProgress * 0.35f);
-                if (organ.bot && organ.host) organ.bot.brain.Agony(organ.host, ripProgress);
-                if (ripProgress >= 1f) { organ.TearOut(err.normalized); ripProgress = 0; }
-                return;
-            }
-
-            var tp = bp && bp.bot ? TearTarget(bp) : null;
-            if (tp != tearPart) { if (tearPart) tearPart.ReleaseTear(); tearPart = tp; ripProgress = 0; crunched = false; screamed = false; }
-            if (tp)
-            {
-                // the load on the tearing joint is the player's pull along the limb, away from the joint;
-                // holding R means really heaving on it
-                Vector3 jw = tp.transform.position;
-                Vector3 pullDir = (p - jw).sqrMagnitude > 1e-6f ? (p - jw).normalized : err.normalized;
-                // the hand spring's pull along the limb, plus a full-body heave (~900 N, a strong adult's pull) while R is held
-                float load = Mathf.Max(0, Vector3.Dot(Vector3.ClampMagnitude(f, 2200f), pullDir)) + (ripKey ? 900f : 0f);
-                if (AutoTest.Running && Time.frameCount % 20 == 0) Debug.Log($"[tear] {tp.id} load {load:F0}N gap {tp.tearGap * 1000:F1}mm progress {tp.TearProgress:F2}");
-                bool off = tp.ApplyTearLoad(load, Time.fixedDeltaTime);
-                ripProgress = tp.TearProgress;
-                var bot = tp.bot;
-                if (tp.tearGap > 0.01f && bot.alive && bot.PieceWithHead().Contains(tp)) bot.brain.Agony(tp, ripProgress);
-                if (off)
-                {
-                    tp.bot.Dismember(tp, DamageType.Rip, err.normalized);
-                    tearPart = null; ripProgress = 0;
-                }
-                return;
-            }
-
-            Joint joint = !bp ? grabbed.GetComponent<ConfigurableJoint>() : null;
-            if (joint)
-            {
-                ripProgress += rate * Time.fixedDeltaTime;
-                if (ripProgress >= 1f)
-                {
-                    Util.Kill(joint);
-                    Blood.Burst(p, err.normalized, 25, 2f);
-                    Sfx.Play(Sfx.Squelch, p, 0.8f);
-                    ripProgress = 0;
-                }
-            }
-            else ripProgress = Mathf.MoveTowards(ripProgress, 0, Time.fixedDeltaTime);
+            grip.Step(CamT.position + CamT.forward * grabDist, ripKey ? 900f : 0f, Time.fixedDeltaTime);
+            if (AutoTest.Running && grip.tearPart && Time.frameCount % 20 == 0)
+                Debug.Log($"[tear] {grip.tearPart.id} load {grip.load:F0}N gap {grip.tearPart.tearGap * 1000:F1}mm progress {grip.tearPart.TearProgress:F2}");
         }
+
 
         // -------------------------------------------------------------- nails
         /// <summary>Drive a long nail through whatever you aim at and into the floor/wall behind it.</summary>
         public string lastNailHit = "";
 
-        public void Nail()
+        public void Nail() => Nail(CamT.position, CamT.forward);
+
+        public bool Nail(Vector3 from, Vector3 aim)
         {
             nextFire = Time.time + 0.25f;
             recoil += 1.5f;
-            if (!Physics.Raycast(CamT.position, CamT.forward, out var hit, 4f, Mask, QueryTriggerInteraction.Ignore)) { lastNailHit = "nothing"; return; }
+            if (!Physics.Raycast(from, aim, out var hit, 4f, Mask, QueryTriggerInteraction.Ignore)) { lastNailHit = "nothing"; return false; }
             lastNailHit = hit.collider.name + "/" + (hit.rigidbody ? hit.rigidbody.name : "static");
-            Sfx.Play(Sfx.Gunshot, CamT.position, 0.35f, 0.1f, false);
+            Sfx.Play(Sfx.Gunshot, from, 0.35f, 0.1f, false);
             var rb = hit.rigidbody;
-            if (!rb) { Sfx.Play(Sfx.Thud, hit.point, 0.6f); MakeNailMesh(hit.point, CamT.forward, null); return; }
+            if (!rb) { Sfx.Play(Sfx.Thud, hit.point, 0.6f); MakeNailMesh(hit.point, aim, null); return false; }
             var bp = rb.GetComponent<BodyPart>();
             if (bp && bp.bot) bp.bot.GoRagdoll();
-            if (rb.isKinematic) return;
+            if (rb.isKinematic) return false;
             // find the surface behind it, so the nail actually goes into something
-            Vector3 dir = CamT.forward;
+            Vector3 dir = aim;
             Vector3 anchor = hit.point;
             var hits = Physics.RaycastAll(hit.point - dir * 0.01f, dir, 0.9f, Mask, QueryTriggerInteraction.Ignore);
             float best = 1e9f;
@@ -449,6 +339,7 @@ namespace Gutroom
                 if (bp.bot.alive && bp.bot.PieceWithHead().Contains(bp))
                     bp.bot.brain.OnHurt($"the player nailed your {bp.label} to the {(dir.y < -0.5f ? "floor" : "wall")} with a nail gun", BotBrain.Severity.Extreme);
             }
+            return true;
         }
 
         void MakeNailMesh(Vector3 at, Vector3 dir, Transform parent)
@@ -502,25 +393,28 @@ namespace Gutroom
             }
         }
 
-        public void Shoot()
+        public void Shoot() => Shoot(CamT.position, CamT.forward);
+
+        public bool Shoot(Vector3 from, Vector3 aim)
         {
             nextFire = Time.time + 0.16f;
             recoil += 3.5f;
             muzzle.enabled = true; muzzleOff = Time.time + 0.05f;
-            Sfx.Play(Sfx.Gunshot, CamT.position, 0.9f, 0.06f, false);
-            if (!Physics.Raycast(CamT.position, CamT.forward, out var hit, 100f, Mask, QueryTriggerInteraction.Ignore)) return;
+            Sfx.Play(Sfx.Gunshot, from, 0.9f, 0.06f, false);
+            if (!Physics.Raycast(from, aim, out var hit, 100f, Mask, QueryTriggerInteraction.Ignore)) return false;
             var bp = hit.rigidbody ? hit.rigidbody.GetComponent<BodyPart>() : null;
-            if (bp) bp.bot.Hit(bp, 34, DamageType.Bullet, hit.point, CamT.forward, 22, hit.normal);
+            if (bp) bp.bot.Hit(bp, 34, DamageType.Bullet, hit.point, aim, 22, hit.normal);
             else if (hit.rigidbody)
             {
-                hit.rigidbody.AddForceAtPosition(CamT.forward * 12f, hit.point, ForceMode.Impulse);
+                hit.rigidbody.AddForceAtPosition(aim * 12f, hit.point, ForceMode.Impulse);
                 var gj = hit.rigidbody.GetComponent<ConfigurableJoint>();
                 if (gj && hit.rigidbody.name.StartsWith("gut") && Random.value < 0.6f) { Util.Kill(gj); Blood.Burst(hit.point, hit.normal, 25, 3f); }
             }
             else Blood.Hole(hit.point, hit.normal);
+            return bp;
         }
 
-        void SpawnBotHere()
+        public void SpawnBotHere()
         {
             Vector3 p = transform.position + transform.forward * 2f;
             var room = GameBootstrap.I.RoomAt(p);

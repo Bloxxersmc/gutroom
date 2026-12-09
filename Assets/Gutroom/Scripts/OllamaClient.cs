@@ -52,7 +52,20 @@ namespace Gutroom
 #endif
         }
 
-        IEnumerator Start()
+        IEnumerator Start() => Connect();
+
+        /// <summary>Point at another Ollama server (the phone build talks to the PC over Wi-Fi).</summary>
+        public void Reconnect(string newHost)
+        {
+            host = newHost.Trim().TrimEnd('/');
+            if (!host.StartsWith("http")) host = "http://" + host;
+            if (!host.Substring(7).Contains(":")) host += ":11434";
+            online = false; models.Clear(); status = "connecting to " + host + "...";
+            StopAllCoroutines(); busy = false;
+            StartCoroutine(Connect());
+        }
+
+        IEnumerator Connect()
         {
             using (var req = UnityWebRequest.Get(host + "/api/tags"))
             {
@@ -63,7 +76,9 @@ namespace Gutroom
 #if UNITY_WEBGL && !UNITY_EDITOR
                     status = "AI offline: run Ollama locally with OLLAMA_ORIGINS=* (see page) and reload";
 #else
-                    status = "Ollama offline: bots use canned lines (start Ollama and restart)";
+                    status = Application.platform == RuntimePlatform.Android
+                        ? "AI offline: set your PC's Ollama address on the start screen (bots use canned lines)"
+                        : "Ollama offline: bots use canned lines (start Ollama and restart)";
 #endif
                     yield break;
                 }
